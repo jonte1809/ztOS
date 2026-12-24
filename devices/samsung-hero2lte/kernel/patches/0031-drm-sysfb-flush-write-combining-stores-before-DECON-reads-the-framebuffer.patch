@@ -1,0 +1,29 @@
+From fad82d69d33a4ad1f0c20bab9d8086393656b8f9 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 24 Dec 2026 13:41:19 +0100
+Subject: [PATCH] drm/sysfb: flush write-combining stores before DECON reads
+ the framebuffer
+
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index d5ea61d28..9493f3ed6 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -447,6 +447,11 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 			     &shadow_plane_state->fmtcnv_state);
+ 	}
+ 
++	/* Make sure the write-combining stores above reach the framebuffer
++	 * memory before DECON reads it: without a barrier DECON can see a
++	 * partially flushed frame (artifacts) on the Galaxy S7 edge. */
++	wmb();
++
+ 	drm_dev_exit(idx);
+ out_drm_gem_fb_end_cpu_access:
+ 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+-- 
+2.53.0
+
