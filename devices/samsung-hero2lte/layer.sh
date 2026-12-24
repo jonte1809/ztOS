@@ -24,6 +24,8 @@ chown -R 0:0 "$R/vendor"
 
 cp -a --no-preserve=ownership "$D/overlay/." "$R/"
 [ -d "$D/overlay/usr/local/sbin" ] && chmod 755 "$R"/usr/local/sbin/ztos-h2l-* 2>/dev/null || true
+# ztMETRO expects /usr/local/bin/ztos-waydroid-power (screen-off freeze handshake)
+install -Dm755 "$SRC/android/waydroid/power.sh" "$R/usr/local/bin/ztos-waydroid-power"
 
 # the kernel's modules, for the version(s) build-boot.sh made
 for moddir in "$K"/modules/lib/modules/*/; do
