@@ -1,0 +1,76 @@
+From e9aea44050c4e1cf11419a55696cf89f3924a98e Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 24 Dec 2026 18:15:27 +0100
+Subject: [PATCH] hero2lte: add TE-synced wait (EINT polling) before copy
+
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c   |  4 +++-
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 23 +++++++++++++++++++++
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 28bc61722..40e1d83ff 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -23,6 +23,7 @@
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+ extern void exynos8890_vpp_flip(u64 phys_addr);
+ extern int exynos8890_decon_wait_transfer_end(void);
++extern void exynos8890_wait_for_te(void);
+ extern u64 exynos8890_vpp_back_phys(void);
+ extern void *exynos8890_vpp_back_virt(void);
+ #endif
+@@ -443,7 +444,8 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 
+ 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-	/* Wait for DECON transfer end before copying, to maximize idle time */
++	/* Wait for TE (frame boundary) then transfer end before copying */
++	exynos8890_wait_for_te();
+ 	exynos8890_decon_wait_transfer_end();
+ 	struct iosys_map dst_base = sysfb->fb_addr;
+ #else
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index c3f0683a6..c520c0784 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -35,6 +35,8 @@
+ #define DECON_DISPIF_LINE_COUNT		0x008c
+ #define DECON_LINE_COUNT_MASK		0xffff
+ #define DECON_FRAME_ID			0x02a0
++#define TE_EINT_PEND			0x136D0A1C
++#define TE_EINT_MASK			0x136D091C
+ 
+ /* VPP (IDMA) registers for scanout buffer flipping */
+ #define VPP_BASE			0x13952000
+@@ -293,6 +295,27 @@ int exynos8890_decon_wait_transfer_end(void)
+ }
+ EXPORT_SYMBOL_GPL(exynos8890_decon_wait_transfer_end);
+ 
++
++
++void exynos8890_wait_for_te(void)
++{
++	void __iomem *pend = ioremap(TE_EINT_PEND, 0x4);
++	ktime_t timeout;
++	if (!pend)
++		return;
++	timeout = ktime_add_ms(ktime_get(), 33);
++	while (ktime_before(ktime_get(), timeout)) {
++		if (readl(pend) & 1) {
++			writel(1, pend); /* clear */
++			iounmap(pend);
++			return;
++		}
++		cpu_relax();
++	}
++	iounmap(pend);
++}
++EXPORT_SYMBOL_GPL(exynos8890_wait_for_te);
++
+ static int decon_vclk_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+-- 
+2.53.0
+
