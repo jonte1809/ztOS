@@ -1,0 +1,58 @@
+From a7624f47f32248a9b7424003e51009b2fd7a6069 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 24 Dec 2026 18:02:32 +0100
+Subject: [PATCH] hero2lte: revert to in-place copy with TE-synced transfer
+ wait
+
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c | 26 ++---------------------
+ 1 file changed, 2 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 8f5888465..28bc61722 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -443,16 +443,9 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 
+ 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-	/* Lazy init: back buffer may not be ready at simpledrm probe time */
+-	if (!sysfb->vpp_flip_enabled && exynos8890_vpp_back_virt()) {
+-		iosys_map_set_vaddr(&sysfb->back_addr, exynos8890_vpp_back_virt());
+-		sysfb->vpp_flip_enabled = true;
+-		sysfb->back_phys = exynos8890_vpp_back_phys();
+-	}
+ 	/* Wait for DECON transfer end before copying, to maximize idle time */
+-	if (sysfb->vpp_flip_enabled)
+-		exynos8890_decon_wait_transfer_end();
+-	struct iosys_map dst_base = sysfb->vpp_flip_enabled ? sysfb->back_addr : sysfb->fb_addr;
++	exynos8890_decon_wait_transfer_end();
++	struct iosys_map dst_base = sysfb->fb_addr;
+ #else
+ 	struct iosys_map dst_base = sysfb->fb_addr;
+ #endif
+@@ -471,21 +464,6 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 
+ 	wmb();
+ 
+-#ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-	if (sysfb->vpp_flip_enabled) {
+-		exynos8890_vpp_flip(sysfb->back_phys);
+-		/* swap front/back */
+-		{
+-			struct iosys_map tmp_map = sysfb->fb_addr;
+-			sysfb->fb_addr = sysfb->back_addr;
+-			sysfb->back_addr = tmp_map;
+-			u64 tmp_phys = sysfb->front_phys;
+-			sysfb->front_phys = sysfb->back_phys;
+-			sysfb->back_phys = tmp_phys;
+-		}
+-	}
+-#endif
+-
+ 	drm_dev_exit(idx);
+ out_drm_gem_fb_end_cpu_access:
+ 	drm_gem_fb_end_cpu_access(fb, DMA_FROM_DEVICE);
+-- 
+2.53.0
+

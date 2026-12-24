@@ -1,0 +1,69 @@
+From f6583e6a78f7e78bf2bccd325d73ab4bb94819ba Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 24 Dec 2026 17:40:50 +0100
+Subject: [PATCH] hero2lte: use devm_platform_ioremap for VPP (proper device
+ memory mapping)
+
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 26 +++++++++++++++------
+ 1 file changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index cc882ee8d..c3f0683a6 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -237,25 +237,28 @@ static void decon_vclk_switch(struct work_struct *work)
+ 
+ 
+ /* Back buffer for double-buffered scanout (allocated in probe) */
++static void __iomem *vpp_base;
+ static u64 decon_vpp_back_phys;
+ static void *decon_vpp_back_virt;
+ 
+ void exynos8890_vpp_flip(u64 phys_addr)
+ {
+-	void __iomem *vpp = ioremap(VPP_BASE, 0x1000);
+-	if (!vpp)
++	if (!vpp_base) {
++		pr_warn("vpp_flip: vpp not mapped\n");
+ 		return;
++	}
+ 	/* wait for pingpong clear */
+ 	int i;
+ 	for (i = 0; i < 10000; i++) {
+-		if (!(readl(vpp + VPP_PINGPONG) & 1))
++		if (!(readl(vpp_base + VPP_PINGPONG) & 1))
+ 			break;
+ 		cpu_relax();
+ 	}
+-	writel(phys_addr, vpp + VPP_BASE_ADDR_Y);
+-	writel(phys_addr, vpp + VPP_BASE_ADDR_CB);
+-	writel(1, vpp + VPP_PINGPONG);
+-	iounmap(vpp);
++	writel(phys_addr, vpp_base + VPP_BASE_ADDR_Y);
++	writel(phys_addr, vpp_base + VPP_BASE_ADDR_CB);
++	wmb();
++	writel(1, vpp_base + VPP_PINGPONG);
++	wmb();
+ }
+ EXPORT_SYMBOL_GPL(exynos8890_vpp_flip);
+ 
+@@ -309,6 +312,15 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	if (IS_ERR(dv->dsim))
+ 		return PTR_ERR(dv->dsim);
+ 
++	dv->vpp = devm_platform_ioremap_resource_byname(pdev, "vpp");
++	if (IS_ERR(dv->vpp)) {
++		dev_warn(dev, "VPP not available, flipping disabled\n");
++		dv->vpp = NULL;
++	} else {
++		vpp_base = dv->vpp;
++		dev_info(dev, "VPP mapped at %p\n", vpp_base);
++	}
++
+ 	/* Allocate a back buffer for double-buffered scanout */
+ 	if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32))) {
+ 		dev_warn(dev, "no 32-bit DMA, trying default\n");
+-- 
+2.53.0
+

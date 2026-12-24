@@ -63,9 +63,9 @@ index e35a5783d..ddd892186 100644
 +		reg = <0x13960000 0x1000>,
 +		      <0x11f30000 0x3000>, <0x11f40000 0x3000>,
 +		      <0x10680000 0x3000>, <0x10690000 0x3000>,
-+		      <0x13900000 0x100>;
++		      <0x13900000 0x100>, <0x13952000 0x1000>;
 +		reg-names = "decon", "bts-disp0-0", "bts-disp0-1",
-+			    "bts-g3d0", "bts-g3d1", "dsim";
++			    "bts-g3d0", "bts-g3d1", "dsim", "vpp";
 +		clocks = <&cmu_disp0 CLK_FOUT_DISP_PLL>,
 +			 <&cmu_disp0 CLK_MOUT_DISP0_DISP_PLL>,
 +			 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0>,
