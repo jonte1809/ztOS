@@ -1,0 +1,49 @@
+From 2604440e37a9aedadaf029cadcf9d4e03d5f5940 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Thu, 24 Dec 2026 12:10:00 +0100
+Subject: [PATCH] arm64: dts: exynos: hero2lte: run the GPU at 240 MHz
+
+panfrost rendering shows severe artifacts at the 455 MHz that herolte's DT
+sets for the Mali-T880. Add a 240 MHz entry to the G3D PLL table (M=120,
+P=13, S=0: 26 MHz * 120 / 13) and use it on the Galaxy S7 edge until there
+is GPU DVFS.
+---
+ arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts | 9 +++++++++
+ drivers/clk/samsung/clk-exynos8890.c               | 1 +
+ 2 files changed, 10 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+index 939031fc4..11587093e 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+@@ -74,6 +74,15 @@ fuel-gauge@36 {
+ 	};
+ };
+ 
++/*
++ * herolte's DT runs the Mali-T880 at 455 MHz; panfrost rendering shows severe
++ * artifacts at that rate on this phone. Use the 240 MHz G3D PLL rate added to
++ * clk-exynos8890.c until there is DVFS.
++ */
++&gpu {
++	assigned-clock-rates = <240000000>;
++};
++
+ &pmu_system_controller {
+ 	/* S-Boot reads the reboot reason from INFORM3, as on the 8895 */
+ 	reboot-mode {
+diff --git a/drivers/clk/samsung/clk-exynos8890.c b/drivers/clk/samsung/clk-exynos8890.c
+index 16c4b74e0..7ebd07991 100644
+--- a/drivers/clk/samsung/clk-exynos8890.c
++++ b/drivers/clk/samsung/clk-exynos8890.c
+@@ -1457,6 +1457,7 @@ static const struct samsung_pll_rate_table g3d_pll_rates[] __initconst = {
+ 	PLL_35XX_RATE(26 * MHZ, 419250000U, 129, 4, 1),
+ 	PLL_35XX_RATE(26 * MHZ, 338000000U, 104, 4, 1),
+ 	PLL_35XX_RATE(26 * MHZ, 260000000U, 160, 4, 2),
++	PLL_35XX_RATE(26 * MHZ, 240000000U, 120, 13, 0),
+ 	PLL_35XX_RATE(26 * MHZ, 169000000U, 104, 4, 2),
+ 	PLL_35XX_RATE(26 * MHZ, 112125000U, 138, 4, 3),
+ };
+-- 
+2.53.0
+

@@ -33,13 +33,13 @@ None of it is in a public git tree, so the patches come from
 patchwork.kernel.org (series 1002186, 1002209, 1012973, 1002211, 1002166), with
 the binding documents left out where they no longer applied, and the driver
 hunks rebased by hand onto 7.3 (`clk-pll`, `sec-common`, `sec-i2c`,
-`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 28 patches
+`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 29 patches
 are Ivaylo's.
 
 The whole tree, with authorship, is published as
 [samsung-hero2lte-mainline](https://github.com/homecharlygit/samsung-hero2lte-mainline).
 
-ztOS adds fifteen:
+ztOS adds sixteen:
 
 - `0014`: mainline's `sec-common` now passes the RTC alarm IRQ as a resource;
   the S2MPS16 cell is given it like the S2MPS13-15.
@@ -119,6 +119,10 @@ ztOS adds fifteen:
   gauge at 0x36 with a 10 mOhm sense resistor): mainline's `max17042` driver
   reports capacity, voltage, current and temperature. Without a charger driver
   its status stays unknown.
+- `0029`: the GPU at 240 MHz instead of herolte's 455 MHz: panfrost rendering
+  showed severe artifacts at 455 MHz. A 240 MHz G3D PLL rate (M=120, P=13,
+  S=0: 26 MHz * 120 / 13) is added to `clk-exynos8890.c` and hero2lte's `&gpu`
+  uses it; there is still no GPU DVFS (no OPP table).
 
 What that gives, on paper: the 4 Cortex-A53 cores (the Mongoose cores are left
 off upstream: their TLB erratum), S-Boot's framebuffer through simpledrm, the
@@ -133,7 +137,7 @@ charging status or current limits yet), CPU frequency scaling, the big
 
 | File | What it does |
 |---|---|
-| `kernel/patches/` | the 28 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
+| `kernel/patches/` | the 29 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
 | `kernel/hero2lte.fragment` | the board config: only Exynos, simpledrm, pstore, reboot modes, S2MPS16 + MAX77838, SD card, USB gadget; hangs and oopses reboot |
 | `kernel/ztos.fragment` | the GSI's kernel contract, as for the S8+, with module version `-ztos-hero2lte` |
 | `kernel/init` | the initramfs: closes the MAX77854 MUIC's USB switch, then finds the root: `ztos.root=`, USERDATA or an ext4 labelled `ztos-root` (an SD card partition). Without one it stays up: logs on the screen, and a USB NCM link with a shell on 172.16.42.1 (the same IDs and addresses as `zboot-usb-gadget`), after pointing the MAX77854 MUIC's switch at the AP (S-Boot leaves it open; no mainline driver), with a shell on port 23 (`nc`); the devices still waiting on probe deferral are printed on the screen, and any button reboots to TWRP |

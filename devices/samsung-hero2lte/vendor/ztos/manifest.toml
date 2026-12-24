@@ -5,8 +5,8 @@
 # The kernel is mainline 7.3 with Ivaylo Ivanov's Exynos 8890 series and
 # ztOS's patches (devices/samsung-hero2lte/kernel). It drives far less of
 # this phone than the S8+'s: S-Boot's framebuffer (simpledrm, no brightness),
-# the GPU (panfrost), the touchscreen, the A53 cores, the PMIC, the MAX77854's
-# fuel gauge, the keys, microSD, UFS and USB device mode.
+# the GPU (panfrost, fixed at 240 MHz), the touchscreen, the A53 cores, the PMIC,
+# the MAX77854's fuel gauge, the keys, microSD, UFS and USB device mode.
 # Everything else is "none" until a driver exists.
 
 [device]
@@ -29,7 +29,7 @@ backend = "generic"
 
 [ial.Perf1]
 # Only the four Cortex-A53 cores (the Mongoose cores stay off upstream); no
-# CPU frequency scaling or GPU yet.
+# CPU frequency scaling or GPU DVFS (the Mali runs at a fixed 240 MHz).
 backend = "generic"
 hotplug = false
 keep_online = [0]
