@@ -71,7 +71,7 @@ index e35a5783d..ddd892186 100644
 +			 <&cmu_disp0 CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0>,
 +			 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_VCLK0>;
 +		clock-names = "pll", "pll_mux", "vclk_mux", "vclk";
-+		samsung,vclk-rate = <126000000>;
++		samsung,vclk-rate = <42000000>;
 +	};
 +};
 +

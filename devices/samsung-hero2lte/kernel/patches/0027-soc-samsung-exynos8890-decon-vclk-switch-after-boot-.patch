@@ -30,7 +30,7 @@ index ddd892186..0cd24a3e9 100644
 @@ -54,6 +54,7 @@ decon-vclk@13960000 {
  			 <&cmu_disp0 CLK_GOUT_DISP0_SCLK_DECON0_VCLK0>;
  		clock-names = "pll", "pll_mux", "vclk_mux", "vclk";
- 		samsung,vclk-rate = <126000000>;
+ 		samsung,vclk-rate = <42000000>;
 +		samsung,switch-delay-ms = <30000>;
  	};
  };
