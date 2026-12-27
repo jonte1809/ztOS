@@ -1,0 +1,83 @@
+From 599cd1bd76eae080903c652725b7c4011206305b Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 00:57:55 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: gate trigger during VCLK
+ mux switch
+
+Switching the DISP0 VCLK mux while DECON is scanning can glitch the
+DSI link and freeze the panel. Disable HW_TRIG_EN around the mux
+switch and restore it after the clock has moved to the 42 MHz PLL.
+
+Also raise the hero2lte GPU clock request to 650 MHz (PLL rate table
+already supports it); voltage/OPP tuning may still be needed.
+---
+ .../boot/dts/exynos/exynos8890-hero2lte.dts   |  2 +-
+ drivers/soc/samsung/exynos8890-decon-vclk.c   | 25 ++++++++++++++++---
+ 2 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+index 0b5fa98c8..690639805 100644
+--- a/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
++++ b/arch/arm64/boot/dts/exynos/exynos8890-hero2lte.dts
+@@ -80,7 +80,7 @@ fuel-gauge@36 {
+  * clk-exynos8890.c until there is DVFS.
+  */
+ &gpu {
+-	assigned-clock-rates = <240000000>;
++	assigned-clock-rates = <650000000>;
+ };
+ 
+ &pmu_system_controller {
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index fdcc58a0c..cdc136279 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -194,24 +194,41 @@ static int decon_wait_transfer_end(void __iomem *regs)
+ 	return -ETIMEDOUT;
+ }
+ 
++#define HW_SW_TRIG_CONTROL		0x0070
++#define HW_TRIG_EN			BIT(4)
++
+ static void decon_vclk_switch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, switch_work.work);
+ 	struct device *dev = dv->dev;
+-	u32 frame;
++	u32 frame, trig;
+ 	int ret;
+ 
++	/*
++	 * Switching the VCLK mux while DECON is actively scanning glitches the
++	 * panel/DSI link (HSYNC timeout + FIFO underrun -> frozen image). Pause
++	 * DECON's HW trigger, wait for the current transfer to finish, switch
++	 * the mux in the idle gap, then re-arm the trigger.
++	 */
++	trig = readl(dv->regs + HW_SW_TRIG_CONTROL);
++	writel(trig & ~HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
++	wmb();
++
+ 	ret = decon_wait_transfer_end(dv->regs);
+-	if (ret) {
+-		/* DECON isn't running: switching can't catch it mid-transfer */
++	if (ret)
+ 		dev_info(dev, "no transfer to the panel seen\n");
+-	}
++
+ 	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+ 	if (ret) {
++		writel(trig, dv->regs + HW_SW_TRIG_CONTROL);
+ 		dev_err(dev, "switching VCLK to the PLL: %d\n", ret);
+ 		return;
+ 	}
+ 
++	/* restore HW trigger (keep existing auto-mask bit state) */
++	writel(trig | HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
++	wmb();
++
+ 	frame = readl(dv->regs + DECON_FRAME_ID);
+ 	msleep(100);
+ 	dev_info(dev, "VCLK %lu Hz, %u frames in 100 ms\n", clk_get_rate(dv->vclk),
+-- 
+2.98.0
+
