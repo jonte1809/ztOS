@@ -50,13 +50,53 @@ here rather than relying on one agent's chat memory.
   `/mnt/hdd/tmp/opencode`. `AGENTS.md` and docs updated with the verified
   system/zip results. Work committed and pushed to `origin/samsung-hero2lte`
   (see git log for the exact commit).
+- **Physical phone attached (2026-12-27):** a hero2lte (adb serial
+  `988627464c444d585a`, TWRP, `product:Galaxy_S7_Edge device:hero2lte`) is in
+  **sideload mode** (`adb devices` shows `sideload usb:3-3`). User asked to
+  flash the built zip: `adb sideload out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip`
+  (installer formats USERDATA, flashes BOOT, leaves RECOVERY/EFS; then Reboot ->
+  System). Record flash result and any boot/ssh/touch/GPU observations here.
+  After flashing, the phone can be reached over USB NCM at `172.16.42.1` (user
+  `ztos`, password `ztos`, ssh key `/mnt/hdd/tmp/opencode/ztos-test-key`).
 - **Possible next work (not requested yet):**
-  - Hardware testing is impossible here; no physical phone.
-  - Potential follow-ups from herolte blogs: try GPU intermediate rates/voltage
-    or OPP/DVFS; BCM4359 Wi-Fi would need Exynos 8890 PCIe host + brcmfmac;
-    real DECON display driver; maybe serial-console debugging aid documented.
-- **Open limitation:** no physical S7 edge here; hardware claims come from the
-  earlier fork README and cannot be verified by us. Do not state otherwise.
+  - **Flashed + booted successfully 2026-12-27/28 (physical SM-G935F, serial
+    `988627464c444d585a`):** `adb sideload
+    out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip` exited 0 (~2x transfer, host
+    log `/mnt/hdd/ztos-cache/flash.log`); TWRP `/tmp/recovery.log`: ztOS
+    0.2.3-BETA-1.3, built 20261227, kernel 7.3.0-ztos-hero2lte; formatted
+    `/dev/block/sda18` (USERDATA) -> ext4 `LABEL="ztos-root"`, restored 4/4
+    capabilities, flashed BOOT, `Updater process ended with RC=0`, install took
+    513 s. Then `adb reboot` -> system booted cleanly. Verified over SSH:
+    - kernel `7.3.0-ztos-hero2lte #1 SMP PREEMPT_DYNAMIC Sun Dec 27 23:30:48 CET 2026 aarch64`,
+      cmdline `console=tty0 loglevel=7 panic=10 pstore.compress=none log_buf_len=4M clk_ignore_unused pd_ignore_unused regulator_ignore_unused`
+    - initramfs log: MUIC on i2c-0 id 0xb5, `control1 0x00 -> 0x09`, `control2 0x3b -> 0x3e`,
+      S-Boot boot mode `none`, root `/dev/sda18`, switched to it
+    - simpledrm `e2a00000.framebuffer` -> `card0` fb0 `simpledrmdrmfb`
+      1440x2560; panfrost `14ac0000.gpu` mali-t880 `clock rate = 240000000`
+      (card1/renderD128); input: `gpio-keys` (event0) and `s6sa552` (event1)
+    - `usb0` 172.16.42.1/24, sshd up, `greetd` running ztmetro session as
+      `ztos` (`/usr/local/bin/ztmetro`, ztoscoru, zrn-pushd, ztos-iald,
+      waydroid-container all active); 0 failed systemd units; battery
+      max17042 reports 97%, status Unknown (no charger driver).
+    - Known log noise (not blocking): `exynos-clkout` probe -22,
+      `pstore: no decompression method initialized!`, `ztos-waydroid-images.service`
+      failed (image not included), systemd warns no watchdog device, wireplumber
+      complains about missing UPower/BlueZ; ztoscoru sudo entry for
+      `ztos-waydroid-recover display off` asks for a password.
+  - **Host-side USB network setup needed after plugging in:**
+    the phone does not run a DHCP server. Create/activate a NetworkManager
+    profile once: `nmcli con add type ethernet ifname enp42s0f3u3 con-name
+    ztos-usb ipv4.method manual ipv4.addresses 172.16.42.2/24` then `nmcli con up
+    ztos-usb` (interface name may change; host gets 172.16.42.2). SSH:
+    `ssh -i /mnt/hdd/tmp/opencode/ztos-test-key -o StrictHostKeyChecking=no
+    -o UserKnownHostsFile=/dev/null ztos@172.16.42.1`. The profile `ztos-usb`
+    now exists in NetworkManager.
+  - Potential follow-ups: hardware test real display/GPU rendering, touch,
+    screen off/brightness; try GPU intermediate rates/voltage or OPP/DVFS;
+    BCM4359 Wi-Fi would need Exynos 8890 PCIe host + brcmfmac; real DECON
+    display driver; charger driver; serial-console debugging aid.
+- **Open limitation:** builds and basic flash/boot/ssh are now hardware-verified
+  on this SM-G935F; other hardware claims still need checking on the phone.
 
 ## What this is
 
