@@ -91,6 +91,41 @@ here rather than relying on one agent's chat memory.
     `ssh -i /mnt/hdd/tmp/opencode/ztos-test-key -o StrictHostKeyChecking=no
     -o UserKnownHostsFile=/dev/null ztos@172.16.42.1`. The profile `ztos-usb`
     now exists in NetworkManager.
+  - **Hardware issue (2026-12-28, physical SM-G935F):** boots but shows white
+    horizontal artifacts at top of screen, then ~30 s after boot artifacts worsen
+    and panel freezes (SSH stays alive; ztmetro/greetd still running). User
+    confirmed reproducible after reboot ("exactly the same artifacting"); screen
+    can remain frozen on one frame for 15+ min while system stays responsive over SSH.
+    - **Timing:** kernel `[31.82s] exynos8890-decon-vclk ... VCLK 42000000 Hz, 6 frames in 100 ms`
+      matches `samsung,switch-delay-ms = <30000>` in hero2lte DT. DECON/DSIM keep
+      running (60 frames/s, line counter wraps) and panel watchdog does NOT trip
+      (it watches DECON frame ID). No panic/oops.
+    - **Live register state (after freeze, via `/dev/mem` tools on phone):**
+      DSIM `INTSRC=0x01080000` (bit24 FRAME_DONE + bit19 HSYNC_TOUT; bit19 stays
+      after clearing FRAME_DONE) and DECON `INT_PENDING=0x01001100` includes bit8
+      (FIFO_LEVEL/underrun). `HW_SW_TRIG_CONTROL=0x1010`, `DISPIF_CONTROL=0x01000017`
+      (FREE_RUN_EN), VCLK mux chain reports 42 MHz.
+    - **Scanout RAM is clean:** dumped `/dev/mem` physical `0xe2a00000` (1440x2560
+      ARGB8888, 14,745,600 B) to `/mnt/hdd/tmp/opencode/scanout1.bin` and rendered
+      `scanout1_small.png` — image is clean, no white bars. => artifacts/freeze are
+      DECON/DSIM/panel transmission/timing issues, not panfrost/simpledrm rendering.
+    - **Downstream refs checked (cloned sparse under `/mnt/hdd/tmp/opencode/refs/`):**
+      `boloaimer/HeroGrace-kernel` (3.18, `drivers/video/fbdev/exynos/decon_8890`,
+      `drivers/bts`, clk/dts) and `lvd3767/android_kernel_samsung_universal8890` (4.4).
+      Downstream programs DECON internal VCLK/ECLK dividers, porch/underrun scheme,
+      freerun/update_req, and sets clocks (dpll/vclk_leaf/eclk 42/42/168, DISP DFS 400);
+      trigger uses HW_TRIG_EN bit4 path (mainline currently `0x1010` has bit12+bit4).
+      Downstream VPP/IDMA exists (`vpp/`) but our simpledrm copies into S-Boot scanout.
+    - **Next debug/fix plan (not done):** (A) build test boot with `samsung,switch-delay-ms`
+      set very large to confirm freeze is tied to live VCLK mux switch vs artifacts at 30 Hz;
+      (B) if tied to switch, align DECON/clock init with downstream (internal dividers,
+      underrun scheme, porch, proper stop/reset/clock ordering around switch, trigger bits)
+      and/or avoid live mux switch; (C) if artifacts persist, implement proper double
+      buffering (DECON window base update / VPP shadow) instead of in-place copy.
+    - **User context (2026-12-28):** friend Eylem U made Eylem ROM v1.0 (S23 FE / One UI
+      8.5 B2 port for S7/S7E/N7/N7FE): https://xdaforums.com/t/eylem-rom-v1-0-s23-fe-port-one-ui-8-5-b2-for-galaxy-s7-s7e-n7-n7fe.4808790/
+      — reports using CPU freqs M1 quad 2392,2496,2600,2704,2808,2912,3016 MHz and
+      A53 little 1690,1794,1898,1976 MHz (downstream/overclock reference, not applied here).
   - Potential follow-ups: hardware test real display/GPU rendering, touch,
     screen off/brightness; try GPU intermediate rates/voltage or OPP/DVFS;
     BCM4359 Wi-Fi would need Exynos 8890 PCIe host + brcmfmac; real DECON
@@ -142,11 +177,9 @@ here rather than relying on one agent's chat memory.
 
 ## Current status (2026-12-27)
 
-- Branch `samsung-hero2lte` is still at `2e4b414`; **all work is uncommitted**:
-  - modified: `README.md`, `devices/samsung-hero2lte/README.md`,
-    `devices/samsung-hero2lte/kernel/build-boot.sh`, `installer/README.md`
-  - untracked: `devices/samsung-hero2lte/kernel/patches/0036-soc-samsung-exynos8890-decon-vclk-drop-the-reverted-VPP-double-buffering.patch`
-  - untracked: `AGENTS.md`
+- Branch `samsung-hero2lte` pushed to `origin/samsung-hero2lte` (`bc479b1`,
+  `412725b` contain the 0036 patch + docs/build-script updates + AGENTS notes).
+  Local worktree now only has `AGENTS.md` modified (this handoff update).
 - **Kernel/boot image build: verified.** Full `build-boot.sh --dev-recovery`
   with 36 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
   (Linux 7.3.0-ztos-hero2lte, GSI kernel contract passed, zero warnings in
@@ -159,21 +192,14 @@ here rather than relying on one agent's chat memory.
   - Built tree: `/mnt/hdd/ztos-cache/build-hero2lte/linux` (HEAD `6bdc6eedf`,
     0036 applied via `git am`), `.../out`, `.../modules`, shim build
     `.../shim/shim.bin`; build trace `/mnt/hdd/ztos-cache/xtrace.log`.
-- **Full system image build (`installer/ztos build --target hero2lte`):** was
-  running via `/mnt/hdd/tmp/opencode/run-ztos-system-build.sh` (background shell
-  `sh_2b99f6dfa001WUQR0nxU2yCnUA`, log `/mnt/hdd/ztos-cache/ztos-system-build.log`,
-  detailed log `/mnt/hdd/ztos-cache/ztos-work/hero2lte/build.log`; work dir
-  `ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work`). Check whether it finished and
-  update this section with result (root at `.../hero2lte/root`).
-- **TWRP zip: not yet built.** After the system build completes:
-  `BUSYBOX=/mnt/hdd/tmp/opencode/tools/bb/bin/busybox.static ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work
-  devices/samsung-hero2lte/twrp/make-zip.sh` -> `out/ztOS-hero2lte-<version>-<date>.zip`
-  (+ `.sha256`).
-- Reference tree with older patch series moved to
-  `/mnt/hdd/ztos-cache/samsung-hero2lte-mainline` (do not confuse with build tree).
-- Next steps once builds finish: verify zip contents/sha, compare final patched
-  kernel tree with reference tree, update docs with verified build outputs, commit
-  everything on a branch.
+- **System build + TWRP zip:** verified (see above); artifacts in `out/` (git-ignored).
+- **Hardware:** flashed/booted on real SM-G935F (serial `988627464c444d585a`); SSH over USB NCM works. Display has reproducible artifacts+freeze ~30s after boot (see "Hardware issue").
+- **Debug tools on phone** (copied to `/home/ztos/`): `memrw` (r/w /dev/mem), `dsimprobe`, `eintprobe`, `vkey`, `vtouch` (sources in `/mnt/hdd/tmp/opencode/`). Scanout dump: `/mnt/hdd/tmp/opencode/scanout1.bin` (+ rendered png).
+- **Reference kernels:** sparse clones at `/mnt/hdd/tmp/opencode/refs/HeroGrace-kernel` (3.18) and `/mnt/hdd/tmp/opencode/refs/android_kernel_samsung_universal8890` (4.4).
+- **Test boot A result (2026-12-28, flashed & booted):** NO freeze after 30s+ (system stayed responsive; user confirmed "doesnt freeze anymore"). Artifacts remain: "a bar of artifacts under the status bar".
+  Evidence on test A (no mux switch, VCLK still 26 MHz from S-Boot, DISP_PLL 42 MHz unused):
+  DSIM `INTSRC=0x01080000` still shows HSYNC_TOUT (bit19) sticky; DECON `INT_PENDING=0x01001000` (VSTATUS+FRAME_DONE) but NO FIFO_LEVEL underrun bit8 (unlike post-switch freeze which had bit8). 30 frames/500ms = 60fps. Clk summary: `mout_disp0_sclk_disp0_decon0_vclk0`/`gout_...` = 26 MHz, `fout_disp_pll` 42 MHz not muxed.
+  => **Freeze was caused by the live VCLK mux switch in `exynos8890-decon-vclk.c`.** Baseline artifacts likely from 26 MHz VCLK being too slow for 60 Hz panel timing (HSYNC_TOUT), plus DECON internal dividers/porch/underrun not programmed like downstream. Fix B: perform a safe clock/VCLK switch (match downstream order: set DISP_PLL+VCLK/ECLK/ACLK rates, program DECON internal VCLK/ECLK dividers/porch/underrun/freerun/update_req; avoid broken live mux sequence) or re-init DECON safely.
 
 ## Host build environment (this machine; persistent scratch under `/mnt/hdd/tmp`)
 
