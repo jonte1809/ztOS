@@ -361,10 +361,11 @@ Patchwork series numbers: 1002186, 1002209, 1012973, 1002211, 1002166.
 ## Git / upstream references
 
 - **Git/gh auth (set 2026-12-27):** this machine is logged in to GitHub as
-  `jonte1809` (`gh auth status` OK, token auto-refreshes) and `origin` is
-  `https://github.com/jonte1809/ztOS.git` (`git push`/`gh` can be used). Local
-  repo identity is set to `jonte1809 <135534909+jonte1809@users.noreply.github.com>`
-  for this clone. Commit and push the verified work when the builds finish.
+  `jonte1809` (`gh auth status` OK). Local identity
+  `jonte1809 <135534909+jonte1809@users.noreply.github.com>`.
+  Remotes: `origin` = `https://github.com/jonte1809/ztOS.git` (original fork),
+  `exynos8890` = `https://github.com/jonte1809/ztOS-exynos8890.git` (published 2026-12-28).
+  Current branch `samsung-hero2lte` tracks `exynos8890/samsung-hero2lte`.
 - Fork/branch: `jonte1809/ztOS` `samsung-hero2lte` (base `2e4b414`).
 - Upstream ztOS: https://github.com/homecharlygit/ztOS/ and
   https://github.com/Zerone-Laboratories/ztOS.
