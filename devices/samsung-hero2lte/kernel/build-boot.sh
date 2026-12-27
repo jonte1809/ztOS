@@ -23,7 +23,7 @@
 #   CROSS_COMPILE aarch64 cross toolchain prefix (default aarch64-linux-gnu-)
 #
 # Output: build/hero2lte/{out,modules} and out/ztos-hero2lte-boot.img
-# (+ .sha256). Nothing is flashed. Not yet booted on a phone.
+# (+ .sha256). Nothing is flashed.
 set -euo pipefail
 LAYER=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ROOT=$(cd "$LAYER/../.." && pwd)

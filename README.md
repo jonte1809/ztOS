@@ -1,6 +1,6 @@
 # ztOS
 
-**BETA-1.3** — the ztOS GSI (0.2.3) with ztOSIAL, and the Galaxy S9 (SM-G960N / starlte) device layer.
+**BETA-1.3** — the ztOS GSI (0.2.3) with ztOSIAL, and the Galaxy S9 (SM-G960N / starlte) device layer. This tree also carries a bring-up device layer for the Galaxy S7 edge (SM-G935F / hero2lte): see [Galaxy S7 edge](#galaxy-s7-edge-sm-g935f-hero2lte).
 What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
 ztOS is a phone operating system: the **ztMETRO** shell (Windows Phone 8.1's
@@ -55,7 +55,7 @@ From a Galaxy S9 running ztOS (taken from the live display with `scripts/phone-g
 | | |
 |---|---|
 | `ial/` | ztOSIAL: the hardware interfaces between the GSI and a phone ([ial/README.md](ial/README.md)) |
-| `devices/` | device layers: `samsung-starlte` (the S9) and `qemu-virt` |
+| `devices/` | device layers: `samsung-starlte` (the S9), `samsung-hero2lte` (the S7 edge, bring-up) and `qemu-virt` |
 | `installer/` | `ztos`, the installer: builds ztOS and installs it in QEMU or on the phone |
 | `os/` | what makes the system ztOS: its packages, files (identity, session, updater, default tiles, fonts) and apps (Welcome, Updates) |
 | `ztmetro/` | the shell, its toolkit (ZrnMetroCore), the apps written with it (Settings, ZrnDevTest, Phone, Messaging, People) and the system daemons |
@@ -235,6 +235,38 @@ started by the first SDK app after boot.
 whole phone is emulated on your computer's CPU. It draws with software OpenGL by
 default; `ztos emulator --gl` uses your GPU, but some drivers (NVIDIA, on laptops
 with two GPUs) make QEMU stop with `eglMakeCurrent failed: EGL_BAD_ACCESS`.
+
+## Galaxy S7 edge (SM-G935F, hero2lte)
+
+A bring-up device layer for the Galaxy S7 edge (Exynos 8890), built on
+Ivaylo Ivanov's Exynos 8890 mainline work: mainline Linux 7.3 with 36
+patches, dream2lte-mainline's boot shim retargeted at the 8890, a TWRP zip
+builder and an `installer/ztos build --target hero2lte` target.
+
+It boots ztOS on an SM-G935F (board rev 9, S-Boot G935FXXS8ETCM): the TWRP
+zip installs it into USERDATA, greetd starts ztMETRO, and USB networking
+comes up (`ssh ztos@172.16.42.1`). Working drivers: the 4 Cortex-A53 cores,
+4 GB RAM, simpledrm scanout on S-Boot's framebuffer paced at 60 Hz, DECON
+VCLK at 42 MHz (60 Hz panel refresh after a 30 s settle delay, with a
+sleep-cycle watchdog), Mali-T880 MP12 through panfrost (OpenGL ES 3.1,
+fixed 240 MHz, BUCK6 at 800 mV), S6SA552 touchscreen, S2MPS16 PMIC and RTC,
+MAX77854 fuel gauge (MAX17050-compatible), keys, microSD, one-lane UFS and
+USB gadget mode. Still missing: a proper DECON display driver (brightness,
+screen off), Wi-Fi, Bluetooth, audio, modem, sensors, charger (MAX77854),
+CPU frequency scaling, GPU DVFS and the big Mongoose cores. Only the Exynos
+SM-G935F (and probably the SM-G935FD) is supported; the Snapdragon
+SM-G935U/V/T cannot use any of this.
+
+Verified from this tree on 2026-12-27: the 36-patch kernel built cleanly into
+`out/ztos-hero2lte-boot.img` (31,787,008 bytes, sha256 `64323ac1…`), the
+hero2lte system build completed (5.3 GB root image, 926 modules for
+`7.3.0-ztos-hero2lte`), and the TWRP zip
+`out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip` (1,490 MiB, sha256
+`128199af…`) packaged it with the matching boot image. Full hashes and host
+build notes are in `AGENTS.md` and the device README; `out/` is git-ignored.
+
+See [devices/samsung-hero2lte/README.md](devices/samsung-hero2lte/README.md)
+for the patch list, build steps, boot image packing and known quirks.
 
 ## The phone port: mainline Arch Linux ARM on a Galaxy S9
 

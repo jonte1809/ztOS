@@ -9,11 +9,13 @@ S-Boot's framebuffer (simpledrm): wlroots renders on the GPU's render node
 and copies to the display. It takes the touchscreen (S6SA552, a new driver)
 as its touch device.
 
-What the kernel drives: the 4 A53 cores, 4 GB of RAM, simpledrm, the GPU,
-the touchscreen, the S2MPS16 PMIC and RTC, the MAX77854's fuel gauge
-(MAX17050-compatible), the keys, the microSD slot, the internal UFS storage
-(Toshiba THGBF7G8K4LBATRA, 32 GB, HS-G3 rate B, one lane), and USB device
-mode once the initramfs has closed the MAX77854 MUIC's switch.
+What the kernel drives: the 4 A53 cores, 4 GB of RAM, simpledrm (60 Hz
+vblank timer pacing), DECON's VCLK at 42 MHz (60 Hz panel refresh, after
+the 30 s settle delay), the GPU (Mali-T880 MP12, fixed 240 MHz, BUCK6 at
+800 mV), the touchscreen, the S2MPS16 PMIC and RTC, the MAX77854's fuel
+gauge (MAX17050-compatible), the keys, the microSD slot, the internal UFS
+storage (Toshiba THGBF7G8K4LBATRA, 32 GB, HS-G3 rate B, one lane), and USB
+device mode once the initramfs has closed the MAX77854 MUIC's switch.
 Keep TWRP in RECOVERY.
 
 Only the Exynos SM-G935F (and probably G935FD, untested). The US SM-G935U/V/T
@@ -33,13 +35,13 @@ None of it is in a public git tree, so the patches come from
 patchwork.kernel.org (series 1002186, 1002209, 1012973, 1002211, 1002166), with
 the binding documents left out where they no longer applied, and the driver
 hunks rebased by hand onto 7.3 (`clk-pll`, `sec-common`, `sec-i2c`,
-`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 29 patches
+`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 36 patches
 are Ivaylo's.
 
 The whole tree, with authorship, is published as
 [samsung-hero2lte-mainline](https://github.com/homecharlygit/samsung-hero2lte-mainline).
 
-ztOS adds sixteen:
+ztOS adds twenty-three:
 
 - `0014`: mainline's `sec-common` now passes the RTC alarm IRQ as a resource;
   the S2MPS16 cell is given it like the S2MPS13-15.
@@ -123,21 +125,78 @@ ztOS adds sixteen:
   showed severe artifacts at 455 MHz. A 240 MHz G3D PLL rate (M=120, P=13,
   S=0: 26 MHz * 120 / 13) is added to `clk-exynos8890.c` and hero2lte's `&gpu`
   uses it; there is still no GPU DVFS (no OPP table).
+- `0030`: raises the GPU's rail (S2MPS16 BUCK6) from its 650 mV reset value to
+  800 mV (`B6CTRL3 = 0x50`): panfrost still showed artifacts at 240 MHz with
+  650 mV.
+- `0031`: a `wmb()` after the framebuffer copy, so the write-combining stores
+  reach memory before DECON reads the frame (without it DECON could see a
+  partially flushed frame).
+- `0032`–`0035`: tearing experiments on the scanout path. `0032` added a VPP
+  double buffer, `0033` a wait for DECON's transfer to end (line counter
+  `0x13960000 + 0x8c` dropping back to 0) before the copy, `0034` replaced the
+  VPP `ioremap` with a `devm` mapping, and `0035` reverted the double buffer:
+  the final path copies in place, after waiting for the previous transfer to
+  finish, followed by the barrier from `0031`. An EINT-based TE wait was
+  tried and removed again (it caused a black screen).
+- `0036`: removes the VPP double-buffering code that `0035` left behind
+  (`simpledrm` still claimed to enable it, the driver still mapped the `vpp`
+  resource and allocated a 16 MB back buffer that nothing used), keeps the
+  transfer-end wait on the mapping the driver already holds instead of
+  `ioremap`ping DECON on every frame, and restores the `0031` comment. Fixes
+  the missing-prototype warnings.
 
 What that gives, on paper: the 4 Cortex-A53 cores (the Mongoose cores are left
-off upstream: their TLB erratum), S-Boot's framebuffer through simpledrm, the
-keys, the PMICs, the microSD card, USB device mode, the watchdog, pstore.
+off upstream: their TLB erratum), S-Boot's framebuffer through simpledrm at a
+paced 60 Hz, DECON's VCLK at 42 MHz (60 Hz panel refresh after 30 s, with a
+sleep-cycle watchdog), the Mali-T880 MP12 through panfrost at 240 MHz / 800 mV,
+the keys, the PMICs (including the fuel gauge), the microSD card, USB device
+mode, the watchdog, pstore.
 
 **Missing:** a display driver (DECON: no brightness or screen off; simpledrm
 only), Wi-Fi, Bluetooth, audio, modem, sensors, the charger (MAX77854: no
-charging status or current limits yet), CPU frequency scaling, the big
-(Mongoose) cores.
+charging status or current limits yet), CPU frequency scaling, GPU DVFS, the
+big (Mongoose) cores.
+
+## Notes from the herolte (S7 flat) bring-up
+
+The S7 edge shares the board design with herolte, and two public write-ups of
+the herolte port cover details that apply here too:
+
+- **Serial console.** The MAX77854's MUIC switches the USB D+/D- lines to the
+  SoC's UART when it sees 619 kOhm between the micro-USB ID pin and ground
+  (`ADC_JIG_UART_ON` in Samsung's MUIC table), so a 3.3 V USB-UART adapter on
+  a jig cable gets S-Boot and kernel logs. The console is `ttySAC4`
+  (`serial_4` at `0x14c50000`, already enabled with the comment "multiplexed
+  over muic" in herolte's DT) and `earlycon=exynos4210,0x14c50000` works.
+  Note that the initramfs takes the same MUIC over to route USB to the AP for
+  the gadget link, so a UART cable and the USB shell are alternatives, not
+  simultaneous. ([PapaTutuWawa's "Mainline Hero"](https://blog.polynom.me/mainline-hero/),
+  [Ivaylo Ivanov's "First steps of mainlining a random ARM64 phone"](https://ivoszbg.xyz/blog/linux-random-arm/))
+- **Big cores.** The Mongoose M1 cores have an erratum where accesses to
+  certain virtual addresses can trigger a TLB conflict abort, even at EL2;
+  that is why the upstream SoC DT describes only the four Cortex-A53 cores.
+- **Second-stage bootloader.** Ivaylo upstreamed generic Exynos board support
+  to Barebox: it matches the model string `Samsung UNIVERSAL8890` (which is
+  also what the stock DTBH reports) and boots a FIT image packaged as the
+  boot image's ramdisk. It is an alternative to dream2lte-mainline's shim;
+  its 8890 DECON trigger value is `BIT(12) | BIT(4)` (`0x1010`), matching the
+  shim's `DECON_TRIG_VAL`.
+- **GPU rate.** herolte's DT runs the Mali-T880 at 455 MHz (`FOUT_G3D_PLL`),
+  which renders fine on the flat model; on hero2lte panfrost showed artifacts
+  at that rate, hence the fixed 240 MHz PLL rate and BUCK6 at 800 mV here. A
+  DVFS/OPP table is still the real fix.
+- **Wi-Fi.** The stock DT names the chip `broadcom,bcm4359` on PCIe
+  (`pcie0`/`pcie1` at `0x157A0000`/`0x157B0000`, `gate_pciewifi0/1`); Samsung's
+  downstream driver is `bcmdhd4359` (the herolte postmarketOS effort only
+  patched its firmware path). Mainline would need the Exynos 8890 PCIe
+  controller driver plus a `brcmfmac` binding/firmware, neither of which is
+  upstream yet.
 
 ## What is in this folder
 
 | File | What it does |
 |---|---|
-| `kernel/patches/` | the 29 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
+| `kernel/patches/` | the 36 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
 | `kernel/hero2lte.fragment` | the board config: only Exynos, simpledrm, pstore, reboot modes, S2MPS16 + MAX77838, SD card, USB gadget; hangs and oopses reboot |
 | `kernel/ztos.fragment` | the GSI's kernel contract, as for the S8+, with module version `-ztos-hero2lte` |
 | `kernel/init` | the initramfs: closes the MAX77854 MUIC's USB switch, then finds the root: `ztos.root=`, USERDATA or an ext4 labelled `ztos-root` (an SD card partition). Without one it stays up: logs on the screen, and a USB NCM link with a shell on 172.16.42.1 (the same IDs and addresses as `zboot-usb-gadget`), after pointing the MAX77854 MUIC's switch at the AP (S-Boot leaves it open; no mainline driver), with a shell on port 23 (`nc`); the devices still waiting on probe deferral are printed on the screen, and any button reboots to TWRP |
@@ -153,6 +212,13 @@ charging status or current limits yet), CPU frequency scaling, the big
 BUSYBOX=/path/to/busybox.static D2L_SRC=/path/to/dream2lte-mainline STOCK_BOOT=stock/hero2lte/BOOT.img devices/samsung-hero2lte/kernel/build-boot.sh --dev-recovery
 ```
 
+That was re-run from scratch on 2026-12-27 with ARM GNU toolchain 14.3.rel1
+and the stock `G935FXXU8EVH3` `boot.img`: all 36 patches applied to mainline
+7.3, the build passed the GSI kernel contract with no warnings in the device
+files, and the packed `out/ztos-hero2lte-boot.img` (7.3.0-ztos-hero2lte,
+dev-recovery, uncompressed) is 31,787,008 bytes, inside the 40 MiB BOOT
+partition limit.
+
 `build-boot.sh` also accepts `BUILD_DIR`, `OUT_IMG`, and `D2L_ALLOW_UNPINNED=1`; `layer.sh` accepts `HERO2LTE_BUILD`; and `installer/ztos` + `twrp/make-zip.sh` accept `ZTOS_WORK` (useful when building on native ext4 inside WSL2 while keeping this repo on Windows).
 
 Then the system and the zip:
@@ -163,6 +229,19 @@ BUSYBOX=/path/to/busybox.static devices/samsung-hero2lte/twrp/make-zip.sh
 # -> out/ztOS-hero2lte-<version>-<date>.zip
 ```
 
+That path was also run end-to-end on 2026-12-27 (inside an aarch64
+`qemu-user` chroot on an x86_64 host): the system build took about 19 minutes,
+produced a 5.3 GB `root.img` with 926 modules for `7.3.0-ztos-hero2lte`, and
+`make-zip.sh` packed `out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip`
+(1,562,588,266 bytes / 1,490 MiB, sha256
+`128199afbf42ed6966540bbab51859cd72fab4eda1ef154e031afc19df50bc9f`). Its
+`ztos/boot.img` is the verified boot image above (`64323ac1...`),
+`ztos/rootfs.tar.xz` has sha256
+`079b61ab98693829f87e5d3a30abc719015016a95bd1cde9a5d0c0551332b3b8`, and
+`ztos/build-info` records kernel `7.3.0-ztos-hero2lte` and user `ztos`. The zip
+is a plain stored (non-ZIP64) archive with 8 entries, readable by Python's
+`zipfile`; `out/` is git-ignored, so the binaries stay local.
+
 `--ssh-key` lets that key log in over USB: there is no screen keyboard
 before ztMETRO is up. The user is `ztos`, password `ztos` unless
 `--user`/`--password` say otherwise.
@@ -170,8 +249,11 @@ before ztMETRO is up. The user is `ztos`, password `ztos` unless
 - `STOCK_BOOT`: a BOOT backup from this phone (TWRP → Backup → Boot, or
   `dd` of `/dev/block/by-name/BOOT` in TWRP's shell). S-Boot only boots an
   image carrying a DTBH table (the `dt` section) it recognises for the board
-  revision; the builder copies it from there. Without it, the kernel is built
-  but not the boot image.
+  revision; the builder copies it from there. A stock SM-G935F Android 8
+  `boot.img` works too: the `boot.img.lz4` inside Samsung's AP tarball
+  (e.g. `G935FXXU8EVH3`, DBT) decompresses to the 38 MB universal8890 boot
+  image whose DTBH table carries the board's entries. Without it, the kernel
+  is built but not the boot image.
 - `--dev-recovery`: any reset or panic of the new kernel lands in TWRP, so a
   failed boot cannot loop. Use it until the kernel is known to boot.
 
@@ -190,6 +272,10 @@ the 8890:
 
 S-Boot on the 8890 hands its DTB at 0x8a000000 like the 8895's: the first
 boot reported the boot mode `none`, not `no-dtb`.
+
+The 8890 value `0x1010` is `TRIG_AUTO_MASK` (`BIT(12)`) | `HW_TRIG_EN`
+(`BIT(4)`) in Ivaylo Ivanov's Barebox 8890 board support (the 8895 and later
+SoCs use different bit positions).
 
 ## Installing
 

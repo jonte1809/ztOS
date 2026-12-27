@@ -1,0 +1,311 @@
+# AGENTS.md — ztOS port for the Galaxy S7 edge (SM-G935F, hero2lte)
+
+Working notes for agents working in this repository (`/mnt/hdd/Projects/ztOSS7E`).
+Keep this file short, current and useful: **update it after every user message
+and every change that alters state, commands, paths or findings.**
+
+The user switches between AI agents (Antigravity, OpenCode) and does not want to
+start from scratch, so this file must stay **self-contained and tool-agnostic**:
+record state, verified facts, exact commands, environment paths and next steps
+here rather than relying on one agent's chat memory.
+
+## Handoff — resume here (last updated 2026-12-27)
+
+- **Goal:** verified ztOS port for Galaxy S7 edge (SM-G935F, Exynos `hero2lte`)
+  in this repo, based on `jonte1809/ztOS` branch `samsung-hero2lte`, plus
+  improvements; commit and push when verified.
+- **Done and verified:**
+  - Kernel + boot image built from scratch with 36 patches and stock
+    `G935FXXU8EVH3` DTBH: `out/ztos-hero2lte-boot.img` 31,787,008 B, sha256
+    `64323ac13afb1800ba4b09c3308250a890de01d4ca017946a20e49f0d152064b`
+    (details below).
+  - New cleanup patch `0036` (untracked, removes reverted VPP code, fixes
+    warnings); docs updated (`README.md`, device `README.md`, `installer/README.md`,
+    `build-boot.sh`); herolte blog findings added to device `README.md`.
+  - Tools/caches migrated from volatile `/tmp/opencode` to persistent
+    `/mnt/hdd/tmp/opencode`; builds in `/mnt/hdd/ztos-cache`.
+  - Git/gh logged in as `jonte1809`; local git identity set; origin
+    `https://github.com/jonte1809/ztOS.git`.
+- **System image build: verified.** `installer/ztos build --target hero2lte`
+  exited 0 on 2026-12-27 (18.5+ min in qemu chroot; log
+  `/mnt/hdd/ztos-cache/ztos-system-build.log` ends with `EXIT=0`; result
+  `/mnt/hdd/ztos-cache/ztos-work/hero2lte/root.img` ~5.3 GB ext4, modules at
+  `root/usr/lib/modules/7.3.0-ztos-hero2lte`, systemd present). Built with the
+  pre-move `/tmp/opencode` wrapper; do not need to re-run unless changing inputs.
+- **TWRP zip: verified.** `make-zip.sh` exited 0 on 2026-12-27 (log
+  `/mnt/hdd/ztos-cache/make-zip.log`) -> `out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip`,
+  1,562,588,266 bytes (1,490 MiB), sha256
+  `128199afbf42ed6966540bbab51859cd72fab4eda1ef154e031afc19df50bc9f` (also
+  `.sha256`). Verified with Python `zipfile` (`testzip()` None, 8 stored
+  non-ZIP64 entries): `META-INF/.../update-binary` + `updater-script`,
+  `ztos/boot.img` (31,787,008 B, sha256 `64323ac1...` matching
+  `out/ztos-hero2lte-boot.img`), `ztos/build-info`
+  (`ZTOS_VERSION="0.2.3-BETA-1.3"`, `BUILD_DATE=20261227`,
+  `KERNEL_VERSION="7.3.0-ztos-hero2lte"`, `ZTOS_USER="ztos"`), `ztos/busybox`,
+  `ztos/caps.txt` (4 files with capabilities), `ztos/rootfs.tar.xz`
+  (1,529,678,692 B, sha256
+  `079b61ab98693829f87e5d3a30abc719015016a95bd1cde9a5d0c0551332b3b8`),
+  `ztos/sha256sums`. `out/` is git-ignored (artifacts stay local).
+- **Cleanup done:** old `/tmp/opencode` copy deleted; all tools now only under
+  `/mnt/hdd/tmp/opencode`. `AGENTS.md` and docs updated with the verified
+  system/zip results. Work committed and pushed to `origin/samsung-hero2lte`
+  (see git log for the exact commit).
+- **Possible next work (not requested yet):**
+  - Hardware testing is impossible here; no physical phone.
+  - Potential follow-ups from herolte blogs: try GPU intermediate rates/voltage
+    or OPP/DVFS; BCM4359 Wi-Fi would need Exynos 8890 PCIe host + brcmfmac;
+    real DECON display driver; maybe serial-console debugging aid documented.
+- **Open limitation:** no physical S7 edge here; hardware claims come from the
+  earlier fork README and cannot be verified by us. Do not state otherwise.
+
+## What this is
+
+- ztOS port for the Exynos 8890 Galaxy S7 edge (`hero2lte`, SM-G935F; SM-G935FD
+  probably identical, untested). Snapdragon S7 edge models (SM-G935U/V/T, G9350)
+  are **excluded** and cannot use any of this.
+- Based on `jonte1809/ztOS` branch `samsung-hero2lte` (base commit `2e4b414`),
+  which merges `homecharlygit/ztOS` S8+ (`dream2lte`) tooling/tree and upstream
+  `Zerone-Laboratories/ztOS`.
+- Repo documentation:
+  - `devices/samsung-hero2lte/README.md` — device layer, all 36 patches, build/install steps, hardware state.
+  - `README.md` — top-level ztOS README, has a Galaxy S7 edge section.
+  - `installer/README.md` — installer/build documentation incl. hero2lte.
+- No physical S7 edge is attached to this machine. Never claim hardware
+  verification from a build. Hardware behaviour described in docs/README comes
+  from the earlier fork work; only the build outputs below are verified here.
+
+## Rules / conventions
+
+1. **Maintain `AGENTS.md` after every user message** (and after work that
+   changes the repo/build state): update status, paths, commands, findings.
+2. **Never rewrite existing kernel patches.** The series in
+   `devices/samsung-hero2lte/kernel/patches/` is append-only in spirit; fixes
+   go into a new numbered patch (e.g. `0036-...patch`). `build-boot.sh` hashes
+   `patches/*.patch` into `$BUILD_DIR/linux.stamp` and refuses to reuse a tree
+   built from a different series — delete `$BUILD_DIR/linux` (and `out`/`modules`)
+   or use a fresh `BUILD_DIR` when the series changes.
+3. Patch authorship is kept (currently 13 Ivaylo Ivanov / 23 homecharlygit of
+   36 patches; 0036 is homecharlygit cleanup of 0032–0035). Base is mainline
+   `a804c5742bff224d4cb4d25dd383554d598be32b` (Linux 7.3, start of 7.4 merge
+   window; same base as dream2lte).
+4. When changing the patch series or build, update: `devices/samsung-hero2lte/README.md`
+   (patch list + counts), `README.md` (section/highlights), `installer/README.md`
+   (patch count summary), this file, and the `Note that was re-run...` paragraphs
+   only with facts from an actual run.
+5. Do not edit `build-boot.sh` while it is executing: bash reads scripts by
+   byte offset and edited lines corrupt the running script (this caused a bogus
+   `sk: Kommando nicht gefunden` once).
+6. Nothing in `build-boot.sh` / `make-zip.sh` flashes a phone. Do not attempt
+   to flash anything.
+7. Keep repo `out/` artifacts unless explicitly told otherwise; they are the
+   verified deliverables.
+
+## Current status (2026-12-27)
+
+- Branch `samsung-hero2lte` is still at `2e4b414`; **all work is uncommitted**:
+  - modified: `README.md`, `devices/samsung-hero2lte/README.md`,
+    `devices/samsung-hero2lte/kernel/build-boot.sh`, `installer/README.md`
+  - untracked: `devices/samsung-hero2lte/kernel/patches/0036-soc-samsung-exynos8890-decon-vclk-drop-the-reverted-VPP-double-buffering.patch`
+  - untracked: `AGENTS.md`
+- **Kernel/boot image build: verified.** Full `build-boot.sh --dev-recovery`
+  with 36 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
+  (Linux 7.3.0-ztos-hero2lte, GSI kernel contract passed, zero warnings in
+  device files; `-Wmissing-prototypes` warnings fixed by 0036).
+  - `out/ztos-hero2lte-boot.img`: 31,787,008 bytes (<= 40 MiB BOOT limit),
+    sha256 `64323ac13afb1800ba4b09c3308250a890de01d4ca017946a20e49f0d152064b`
+    (also in `.sha256`). `ANDROID!` boot image, page 2048, kernel 31,394,304 B,
+    ramdisk 512 B, dt 387,072 B. Its DTBH table is byte-identical to the stock
+    `G935FXXU8EVH3` table.
+  - Built tree: `/mnt/hdd/ztos-cache/build-hero2lte/linux` (HEAD `6bdc6eedf`,
+    0036 applied via `git am`), `.../out`, `.../modules`, shim build
+    `.../shim/shim.bin`; build trace `/mnt/hdd/ztos-cache/xtrace.log`.
+- **Full system image build (`installer/ztos build --target hero2lte`):** was
+  running via `/mnt/hdd/tmp/opencode/run-ztos-system-build.sh` (background shell
+  `sh_2b99f6dfa001WUQR0nxU2yCnUA`, log `/mnt/hdd/ztos-cache/ztos-system-build.log`,
+  detailed log `/mnt/hdd/ztos-cache/ztos-work/hero2lte/build.log`; work dir
+  `ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work`). Check whether it finished and
+  update this section with result (root at `.../hero2lte/root`).
+- **TWRP zip: not yet built.** After the system build completes:
+  `BUSYBOX=/mnt/hdd/tmp/opencode/tools/bb/bin/busybox.static ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work
+  devices/samsung-hero2lte/twrp/make-zip.sh` -> `out/ztOS-hero2lte-<version>-<date>.zip`
+  (+ `.sha256`).
+- Reference tree with older patch series moved to
+  `/mnt/hdd/ztos-cache/samsung-hero2lte-mainline` (do not confuse with build tree).
+- Next steps once builds finish: verify zip contents/sha, compare final patched
+  kernel tree with reference tree, update docs with verified build outputs, commit
+  everything on a branch.
+
+## Host build environment (this machine; persistent scratch under `/mnt/hdd/tmp`)
+
+**User preference (set 2026-12-27): never keep temporary/tool files under
+`/tmp` — the host `/tmp` is a 16 GB tmpfs wiped on reboot and the user reboots
+often. Use `/mnt/hdd/tmp` (tools/caches in `/mnt/hdd/tmp/opencode`, large
+builds/caches in `/mnt/hdd/ztos-cache`) so nothing is lost on reboot.**
+The tools were migrated from `/tmp/opencode` to `/mnt/hdd/tmp/opencode` (2.6 GB,
+copied); the old `/tmp/opencode` copy was left in place only while the
+already-running system build (started before the move) used it and should be
+deleted once that build finishes. No sudo/nix/docker/podman; unprivileged user
+namespaces are available (`/etc/subuid`/`subgid`: `100000:65536`).
+
+Prepared caches/tools (re-create if `/mnt/hdd/tmp/opencode` was wiped):
+
+| What | Path |
+|---|---|
+| Cross toolchain (aarch64 GCC 14.3.rel1) | `/mnt/hdd/tmp/opencode/toolchain/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-` |
+| Static busybox (aarch64) | `/mnt/hdd/tmp/opencode/tools/bb/bin/busybox.static` |
+| dream2lte-mainline (shim + boot tools, pinned `01355fe5e10c2be963154aeddc28d20fef0e9e12`) | `/mnt/hdd/tmp/opencode/dream2lte-mainline` |
+| dtc/fdtput/fdtdump + libfdt | `/mnt/hdd/tmp/opencode/tools/x_dtc/usr/bin` + `LD_LIBRARY_PATH=/mnt/hdd/tmp/opencode/tools/x_dtc/usr/lib` |
+| bc | `/mnt/hdd/tmp/opencode/tools/x_bc/usr/bin` |
+| mtools (`mcopy` etc.) | `/mnt/hdd/tmp/opencode/tools/x_mtools/usr/bin` |
+| dosfstools (`mkfs.fat`) | `/mnt/hdd/tmp/opencode/tools/x_dosfstools/usr/bin` |
+| qemu-user-static (`qemu-aarch64-static`) | `/mnt/hdd/tmp/opencode/tools/x_qemu-user-static/usr/bin` |
+| Stock G935F DBT AP firmware (`G935FXXU8EVH3`/`G935FOXJ8EVH3`) | `/mnt/hdd/ztos-cache/stock-g935f/AP_G935FXXU8EVH3_CL17096628_QB54752625_REV00_user_low_ship_meta.tar.md5`; decompressed BOOT image at `.../BOOT.img` (38,050,080 B) |
+| Already downloaded Arch Linux ARM tarball (~790 MB) | `/mnt/hdd/ztos-cache/ztos-work/alarm.tar.gz` |
+| Kernel build dir / outputs | `/mnt/hdd/ztos-cache/build-hero2lte` (`linux/`, `out/`, `modules/`, `shim/`) |
+| Full-system work dir | `/mnt/hdd/ztos-cache/ztos-work` (`hero2lte/root`, `stage`, `build.log`) |
+| Test SSH public key for `--ssh-key` | `/mnt/hdd/tmp/opencode/ztos-test-key.pub` |
+| samloader-rs (stock firmware downloads) | `/mnt/hdd/tmp/opencode/samloader-rs/samloader` |
+| Wrapper for full system build | `/mnt/hdd/tmp/opencode/run-ztos-system-build.sh` |
+
+Host tools present: `newuidmap`, `bsdtar`, `sfdisk`, `xz`, `python3`,
+`mke2fs`, `ssh-keygen`, `unshare`. Missing from default PATH: `bc`, `dtc`,
+`fdtput`, `mcopy`, `mkfs.fat` — add the x_* bins (and `LD_LIBRARY_PATH` above)
+when invoking scripts.
+
+### Kernel / boot image build
+
+```bash
+cd /mnt/hdd/Projects/ztOSS7E
+export PATH=/mnt/hdd/tmp/opencode/toolchain/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-linux-gnu/bin:/mnt/hdd/tmp/opencode/tools/x_dtc/usr/bin:/mnt/hdd/tmp/opencode/tools/x_bc/usr/bin:/mnt/hdd/tmp/opencode/tools/x_mtools/usr/bin:/mnt/hdd/tmp/opencode/tools/x_dosfstools/usr/bin:$PATH
+export LD_LIBRARY_PATH=/mnt/hdd/tmp/opencode/tools/x_dtc/usr/lib
+BUILD_DIR=/mnt/hdd/ztos-cache/build-hero2lte \
+BUSYBOX=/mnt/hdd/tmp/opencode/tools/bb/bin/busybox.static \
+D2L_SRC=/mnt/hdd/tmp/opencode/dream2lte-mainline \
+STOCK_BOOT=/mnt/hdd/ztos-cache/stock-g935f/BOOT.img \
+CROSS_COMPILE=/mnt/hdd/tmp/opencode/toolchain/arm-gnu-toolchain-14.3.rel1-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu- \
+devices/samsung-hero2lte/kernel/build-boot.sh --dev-recovery
+```
+
+Produces `out/ztos-hero2lte-boot.img` (+ `.sha256`). Knock-on scripts:
+`layer.sh` reads `HERO2LTE_BUILD=/mnt/hdd/ztos-cache/build-hero2lte` to copy
+modules into the built root; `make-zip.sh` checks the boot image's `Linux
+version` string matches `root/usr/lib/modules/<kver>`.
+
+### Full system build (qemu-aarch64 chroot inside unprivileged user namespaces)
+
+This host has no aarch64 hardware/binfmt in the host namespace, so the build
+runs in nested user namespaces with `binfmt_misc` registered for qemu:
+
+- Wrapper: `/mnt/hdd/tmp/opencode/run-ztos-system-build.sh` -> log
+  `/mnt/hdd/ztos-cache/ztos-system-build.log`.
+- Outer namespace **must** be `/usr/bin/unshare --map-auto --map-root-user --mount`
+  (single-uid `-r` fails to unpack the Arch tarball: "Can't set user=1000").
+- Inside: mount `binfmt_misc` on `/mnt/hdd/tmp/opencode/binfmt-build`, write register
+  line `:qemu-aarch64:M::\x7fELF...:/mnt/hdd/tmp/opencode/tools/x_qemu-user-static/usr/bin/qemu-aarch64-static:OCF`,
+  bind-mount it over `/proc/sys/fs/binfmt_misc`, then run
+  `./installer/ztos build --target hero2lte --ssh-key /mnt/hdd/tmp/opencode/ztos-test-key.pub`.
+- `/mnt/hdd/tmp/opencode/shim-bin/unshare` sits first in PATH and strips `--map-auto`/
+  `--map-root-user` for nested `unshare --mount --fork --pid` calls inside the
+  build (already root there); all other flags go to `/usr/bin/unshare`.
+- PATH includes toolchain, qemu-user-static, x_mtools, x_dosfstools, x_dtc,
+  x_bc, shim-bin; env: `ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work`,
+  `HERO2LTE_BUILD=/mnt/hdd/ztos-cache/build-hero2lte`.
+- Re-running the wrapper reuses `ztos-work/alarm.tar.gz` and the pacman cache;
+  the chroot's package installation/compilation under qemu is slow (tens of
+  minutes).
+- If the wrapper fails, read the wrapper + `ztos-work/hero2lte/build.log` tail;
+  do not mistake `unshare` shim for the outer call (use `/usr/bin/unshare` for
+  the outer one).
+
+### TWRP flashable zip
+
+```bash
+cd /mnt/hdd/Projects/ztOSS7E
+BUSYBOX=/mnt/hdd/tmp/opencode/tools/bb/bin/busybox.static \
+ZTOS_WORK=/mnt/hdd/ztos-cache/ztos-work \
+devices/samsung-hero2lte/twrp/make-zip.sh
+# -> out/ztOS-hero2lte-<version>-<date>.zip (+ .sha256)
+```
+
+Staging happens in `ztos-work/hero2lte/twrp-zip`; the root tarball is > 1.5 GB.
+`update-binary` checks the phone is SM-G935F, formats USERDATA, unpacks root there,
+flashes BOOT and verifies. Installation docs: TWRP -> Install zip; keep TWRP in
+RECOVERY.
+
+## Kernel patch series quick reference (36 patches on mainline 7.3)
+
+Patches live in `devices/samsung-hero2lte/kernel/patches/`. Read the device
+README for the full table. Key ones:
+
+- 0001–0013: Ivaylo Ivanov's Exynos 8890 / herolte upstream work from
+  patchwork (pinctrl, CMU clocks/PLLs, USB DRD PHY, S2MPS16 MFD/regulators/clk/RTC,
+  MCT, device trees; rebased to 7.3; bindings dropped where superseded).
+- 0014–0029: ztOS/hero2lte bring-up: S2MPS16 RTC IRQ, regulator node matching,
+  hsi2c_1 (MAX77854 MUIC), UFS host/PHY, S6SA552 touchscreen driver,
+  simpledrm straight copy + early flip event, hsi2c 400 kHz config, DECON VCLK
+  42 MHz + BTS QoS, hero2lte DTS, MAX77854 fuel gauge (max17050 @0x36 hsi2c_1),
+  GPU 240 MHz PLL rate (herolte uses 455 MHz).
+- 0030: GPU BUCK6 800 mV (B6CTRL3 = 0x50; reset 650 mV);
+- 0031: `wmb()` after fb copy;
+- 0032–0035: tearing experiments — final state is in-place copy, wait for DECON
+  transfer end (line counter `0x13960000 + 0x8c` returns to 0), `wmb()`; EINT
+  TE wait removed (black screen); VPP double-buffer reverted;
+- 0036 (new, cleanup): drops leftover VPP double-buffering code and dead fields
+  from `exynos8890-decon-vclk.c`, `drm_sysfb_helper.h`, `drm_sysfb_modeset.c`,
+  `simpledrm.c`; removes unused `vpp` resource/16 MB DMA alloc; caches DECON
+  mapping for `exynos8890_decon_wait_transfer_end()`; restores 0031 comment;
+  fixes `-Wmissing-prototypes`.
+
+Patchwork series numbers: 1002186, 1002209, 1012973, 1002211, 1002166.
+
+## Hardware / bring-up facts and leads
+
+- Working per README (from earlier fork work, not testable here): 4x Cortex-A53,
+  4 GB RAM, simpledrm on S-Boot framebuffer `0xe2a00000` (1440x2560 ARGB8888,
+  60 Hz vblank timer pacing), DECON VCLK 42 MHz (60 Hz after ~30 s settle delay,
+  sleep-cycle watchdog), Mali-T880 MP12 via panfrost (GLES 3.1, Mesa 26.3, fixed
+  240 MHz, BUCK6 800 mV, no DVFS), S6SA552 touchscreen on hsi2c_7 @0x48 (new
+  driver, 400 kHz), S2MPS16 PMIC/RTC, MAX77854 fuel gauge (MAX17050 @0x36 on
+  hsi2c_1), keys, microSD, UFS (Toshiba THGBF7G8K4LBATRA 32 GB, HS-G3 rate B,
+  one lane), USB gadget after initramfs closes MAX77854 MUIC (id 0xb5, i2c 0x25,
+  regs 0x0c/0x0d), reboot to TWRP via PMU INFORM3 `0x105c080c`, ramoops
+  `0x92000000`, USB NCM/shell 172.16.42.1 port 23.
+- Boot shim retarget (dream2lte-mainline shim copied by `build-boot.sh`):
+  `DECON_F_HW_SW_TRIG 0x13960070`, `DECON_TRIG_VAL 0x1010` (= BIT(12)
+  TRIG_AUTO_MASK | BIT(4) HW_TRIG_EN for 8890, per Ivaylo's Barebox board
+  support), PMU_INFORM2/3 `0x105c0808`/`0x105c080c`; kernel loaded at
+  `0x80080000`; BOOT max 40 MiB. Stock DTBH is required by S-Boot (board rev 9).
+- Missing: real DECON display driver (brightness/screen off), Wi-Fi, Bluetooth,
+  audio, modem, sensors, charger (MAX77854), CPUfreq, GPU DVFS, big cores,
+  camera, GPS, NFC, fingerprint, suspend.
+- Notes from herolte write-ups (see README section "Notes from the herolte
+  (S7 flat) bring-up"): serial console via MAX77854 MUIC with 619 kOhm ID-GND,
+  `earlycon=exynos4210,0x14c50000`, console `ttySAC4` (`serial_4` 0x14c50000);
+  Mongoose M1 TLB conflict erratum (even at EL2); model string
+  `Samsung UNIVERSAL8890`; Barebox second-stage option; herolte GPU 455 MHz
+  works there but artifacts on hero2lte -> 240 MHz/800 mV here; Wi-Fi is
+  Broadcom BCM4359 on PCIe (`pcie0` 0x157A0000, `pcie1` 0x157B0000,
+  `gate_pciewifi0/1`), downstream `bcmdhd4359`, mainline would need Exynos 8890
+  PCIe host + brcmfmac.
+- Blog sources: https://blog.polynom.me/mainline-hero/ (herolte MUIC/serial,
+  DT, BCM4359 downstream) and https://ivoszbg.xyz/blog/linux-random-arm/
+  (herolte mainline: Barebox, DECON trigger, TLB erratum, clocks, pinctrl,
+  S2MPS16, MMC/SD, S6SA552, GPU).
+
+## Git / upstream references
+
+- **Git/gh auth (set 2026-12-27):** this machine is logged in to GitHub as
+  `jonte1809` (`gh auth status` OK, token auto-refreshes) and `origin` is
+  `https://github.com/jonte1809/ztOS.git` (`git push`/`gh` can be used). Local
+  repo identity is set to `jonte1809 <135534909+jonte1809@users.noreply.github.com>`
+  for this clone. Commit and push the verified work when the builds finish.
+- Fork/branch: `jonte1809/ztOS` `samsung-hero2lte` (base `2e4b414`).
+- Upstream ztOS: https://github.com/homecharlygit/ztOS/ and
+  https://github.com/Zerone-Laboratories/ztOS.
+- Published kernel tree: https://github.com/homecharlygit/samsung-hero2lte-mainline.
+- dream2lte-mainline (boot shim/tools):
+  https://github.com/proshiv85-byte/dream2lte-mainline pinned at
+  `01355fe5e10c2be963154aeddc28d20fef0e9e12`.
+- Stock firmware download: `/mnt/hdd/tmp/opencode/samloader-rs/samloader download -m
+  SM-G935F -r DBT -s ap -d <dir>` (legacy python samloader 403s; samfw.com is
+  Cloudflare-blocked).

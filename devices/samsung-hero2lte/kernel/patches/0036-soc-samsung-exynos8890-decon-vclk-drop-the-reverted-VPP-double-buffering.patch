@@ -1,0 +1,284 @@
+From f1136ba2f4b15eae42df7fbff6e95d1bca782701 Mon Sep 17 00:00:00 2001
+From: homecharlygit <carlosjs12@proton.me>
+Date: Sun, 27 Dec 2026 23:23:20 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: drop the reverted VPP
+ double-buffering
+
+The VPP double-buffering experiment was reverted in favour of the
+in-place copy with the transfer-end wait, but its support code stayed
+behind: simpledrm still claimed to enable flipping, drm_sysfb carried
+unused front/back buffer fields, the driver still mapped a 'vpp'
+resource and allocated a 16 MB DMA back buffer that nothing used, and
+the wait exported to simpledrm ioremapped DECON's registers on every
+frame.
+
+Keep only the transfer-end wait that the in-place copy uses, through
+the mapping the driver already holds, and restore the write-barrier
+comment. This also fixes the missing-prototype warnings.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_helper.h    |   6 --
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c   |  11 +-
+ drivers/gpu/drm/sysfb/simpledrm.c           |  17 ----
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 105 +++-----------------
+ 4 files changed, 16 insertions(+), 123 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+index 26d9fee8d..547f2327a 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_helper.h
+@@ -80,12 +80,6 @@ struct drm_sysfb_device {
+ 
+ 	/* hardware-framebuffer kernel address */
+ 	struct iosys_map fb_addr;
+-#ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-	struct iosys_map back_addr;
+-	bool vpp_flip_enabled;
+-	u64 front_phys;
+-	u64 back_phys;
+-#endif
+ };
+ 
+ static inline struct drm_sysfb_device *to_drm_sysfb_device(struct drm_device *dev)
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 28bc61722..e61c1f19e 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -21,10 +21,7 @@
+ #include "drm_sysfb_helper.h"
+ 
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-extern void exynos8890_vpp_flip(u64 phys_addr);
+ extern int exynos8890_decon_wait_transfer_end(void);
+-extern u64 exynos8890_vpp_back_phys(void);
+-extern void *exynos8890_vpp_back_virt(void);
+ #endif
+ 
+ struct drm_display_mode drm_sysfb_mode(unsigned int width,
+@@ -445,13 +442,10 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+ 	/* Wait for DECON transfer end before copying, to maximize idle time */
+ 	exynos8890_decon_wait_transfer_end();
+-	struct iosys_map dst_base = sysfb->fb_addr;
+-#else
+-	struct iosys_map dst_base = sysfb->fb_addr;
+ #endif
+ 
+ 	drm_atomic_for_each_plane_damage(&iter, &damage) {
+-		struct iosys_map dst = dst_base;
++		struct iosys_map dst = sysfb->fb_addr;
+ 		struct drm_rect dst_clip = plane_state->dst;
+ 
+ 		if (!drm_rect_intersect(&dst_clip, &damage))
+@@ -462,6 +456,9 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 			     &shadow_plane_state->fmtcnv_state);
+ 	}
+ 
++	/* Make sure the write-combining stores above reach the framebuffer
++	 * memory before DECON reads it: without a barrier DECON can see a
++	 * partially flushed frame (artifacts) on the Galaxy S7 edge. */
+ 	wmb();
+ 
+ 	drm_dev_exit(idx);
+diff --git a/drivers/gpu/drm/sysfb/simpledrm.c b/drivers/gpu/drm/sysfb/simpledrm.c
+index 5bf1ce8df..fa1ac358d 100644
+--- a/drivers/gpu/drm/sysfb/simpledrm.c
++++ b/drivers/gpu/drm/sysfb/simpledrm.c
+@@ -36,12 +36,6 @@
+ 
+ #include "drm_sysfb_helper.h"
+ 
+-#ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-extern void exynos8890_vpp_flip(u64 phys_addr);
+-extern u64 exynos8890_vpp_back_phys(void);
+-extern void *exynos8890_vpp_back_virt(void);
+-#endif
+-
+ #define DRIVER_NAME	"simpledrm"
+ #define DRIVER_DESC	"DRM driver for simple-framebuffer platform devices"
+ #define DRIVER_MAJOR	1
+@@ -820,17 +814,6 @@ static struct simpledrm_device *simpledrm_device_create(struct drm_driver *drv,
+ 		iosys_map_set_vaddr_iomem(&sysfb->fb_addr, screen_base);
+ 	}
+ 
+-#ifdef CONFIG_EXYNOS8890_DECON_VCLK
+-	if (exynos8890_vpp_back_virt()) {
+-		iosys_map_set_vaddr(&sysfb->back_addr, exynos8890_vpp_back_virt());
+-		sysfb->vpp_flip_enabled = true;
+-		sysfb->front_phys = mem ? mem->start : res->start;
+-		sysfb->back_phys = exynos8890_vpp_back_phys();
+-		drm_info(dev, "VPP double-buffering enabled (front=%pa back=%pa)\n",
+-			 &sysfb->front_phys, &sysfb->back_phys);
+-	}
+-#endif
+-
+ 	/*
+ 	 * Modesetting
+ 	 */
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index c3f0683a6..fdcc58a0c 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -30,19 +30,11 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/workqueue.h>
+-#include <linux/dma-mapping.h>
+ 
+ #define DECON_DISPIF_LINE_COUNT		0x008c
+ #define DECON_LINE_COUNT_MASK		0xffff
+ #define DECON_FRAME_ID			0x02a0
+ 
+-/* VPP (IDMA) registers for scanout buffer flipping */
+-#define VPP_BASE			0x13952000
+-#define VPP_PINGPONG			0x01c
+-#define VPP_BASE_ADDR_Y			0x074
+-#define VPP_BASE_ADDR_CB		0x094
+-#define FB_SIZE				(1440 * 2560 * 4)
+-
+ /* TREX bus QoS (Samsung's cal_bts8890) */
+ #define TBTS_CON			0x000
+ #define TBTS_TKNUPBOUND			0x010
+@@ -111,9 +103,6 @@ struct decon_vclk {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 	void __iomem *dsim;
+-	void __iomem *vpp;
+-	dma_addr_t back_dma;
+-	void *back_virt;
+ 	struct clk *vclk;
+ 	struct clk *vclk_mux;
+ 	struct clk *pll;
+@@ -188,19 +177,15 @@ static void decon_vclk_watch(struct work_struct *work)
+ 	schedule_delayed_work(&dv->watch, next);
+ }
+ 
+-static u32 decon_line(struct decon_vclk *dv)
+-{
+-	return readl(dv->regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+-}
+-
+ /* wait (up to 100 ms, three 30 Hz frames) for a transfer to end */
+-int decon_wait_transfer_end(struct decon_vclk *dv)
++static int decon_wait_transfer_end(void __iomem *regs)
+ {
+ 	ktime_t timeout = ktime_add_ms(ktime_get(), 100);
+-	u32 prev = decon_line(dv), line;
++	u32 prev = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
++	u32 line;
+ 
+ 	while (ktime_before(ktime_get(), timeout)) {
+-		line = decon_line(dv);
++		line = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+ 		if (prev && !line)
+ 			return 0;
+ 		prev = line;
+@@ -216,7 +201,7 @@ static void decon_vclk_switch(struct work_struct *work)
+ 	u32 frame;
+ 	int ret;
+ 
+-	ret = decon_wait_transfer_end(dv);
++	ret = decon_wait_transfer_end(dv->regs);
+ 	if (ret) {
+ 		/* DECON isn't running: switching can't catch it mid-transfer */
+ 		dev_info(dev, "no transfer to the panel seen\n");
+@@ -235,61 +220,16 @@ static void decon_vclk_switch(struct work_struct *work)
+ 	schedule_delayed_work(&dv->watch, msecs_to_jiffies(WATCH_PERIOD_MS));
+ }
+ 
++int exynos8890_decon_wait_transfer_end(void);
+ 
+-/* Back buffer for double-buffered scanout (allocated in probe) */
+-static void __iomem *vpp_base;
+-static u64 decon_vpp_back_phys;
+-static void *decon_vpp_back_virt;
+-
+-void exynos8890_vpp_flip(u64 phys_addr)
+-{
+-	if (!vpp_base) {
+-		pr_warn("vpp_flip: vpp not mapped\n");
+-		return;
+-	}
+-	/* wait for pingpong clear */
+-	int i;
+-	for (i = 0; i < 10000; i++) {
+-		if (!(readl(vpp_base + VPP_PINGPONG) & 1))
+-			break;
+-		cpu_relax();
+-	}
+-	writel(phys_addr, vpp_base + VPP_BASE_ADDR_Y);
+-	writel(phys_addr, vpp_base + VPP_BASE_ADDR_CB);
+-	wmb();
+-	writel(1, vpp_base + VPP_PINGPONG);
+-	wmb();
+-}
+-EXPORT_SYMBOL_GPL(exynos8890_vpp_flip);
+-
+-u64 exynos8890_vpp_back_phys(void) { return decon_vpp_back_phys; }
+-EXPORT_SYMBOL_GPL(exynos8890_vpp_back_phys);
+-
+-void *exynos8890_vpp_back_virt(void) { return decon_vpp_back_virt; }
+-EXPORT_SYMBOL_GPL(exynos8890_vpp_back_virt);
+-
+-
++/* set once probed; simpledrm calls the wait on every frame */
++static void __iomem *decon_regs;
+ 
+ int exynos8890_decon_wait_transfer_end(void)
+ {
+-	void __iomem *regs = ioremap(0x13960000, 0x1000);
+-	ktime_t timeout;
+-	u32 prev, line;
+-	if (!regs)
+-		return -ENOMEM;
+-	timeout = ktime_add_ms(ktime_get(), 100);
+-	prev = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+-	while (ktime_before(ktime_get(), timeout)) {
+-		line = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+-		if (prev && !line) {
+-			iounmap(regs);
+-			return 0;
+-		}
+-		prev = line;
+-		cpu_relax();
+-	}
+-	iounmap(regs);
+-	return -ETIMEDOUT;
++	if (!decon_regs)
++		return -ENODEV;
++	return decon_wait_transfer_end(decon_regs);
+ }
+ EXPORT_SYMBOL_GPL(exynos8890_decon_wait_transfer_end);
+ 
+@@ -311,28 +251,7 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	dv->dsim = devm_platform_ioremap_resource_byname(pdev, "dsim");
+ 	if (IS_ERR(dv->dsim))
+ 		return PTR_ERR(dv->dsim);
+-
+-	dv->vpp = devm_platform_ioremap_resource_byname(pdev, "vpp");
+-	if (IS_ERR(dv->vpp)) {
+-		dev_warn(dev, "VPP not available, flipping disabled\n");
+-		dv->vpp = NULL;
+-	} else {
+-		vpp_base = dv->vpp;
+-		dev_info(dev, "VPP mapped at %p\n", vpp_base);
+-	}
+-
+-	/* Allocate a back buffer for double-buffered scanout */
+-	if (dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32))) {
+-		dev_warn(dev, "no 32-bit DMA, trying default\n");
+-	}
+-	dv->back_virt = dma_alloc_coherent(dev, FB_SIZE, &dv->back_dma, GFP_KERNEL);
+-	if (!dv->back_virt) {
+-		dev_warn(dev, "could not allocate back buffer, flipping disabled\n");
+-	} else {
+-		decon_vpp_back_phys = dv->back_dma;
+-		decon_vpp_back_virt = dv->back_virt;
+-		dev_info(dev, "back buffer at %pa (virt %p)\n", &dv->back_dma, dv->back_virt);
+-	}
++	decon_regs = dv->regs;
+ 
+ 	dv->pll = devm_clk_get(dev, "pll");
+ 	if (IS_ERR(dv->pll))
+-- 
+2.98.0
+
