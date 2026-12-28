@@ -6,7 +6,8 @@
  * Designed in the authentic Windows Phone 8.1 Metro aesthetic.
  * All settings pages feature 60 FPS turnstile/slide page transitions,
  * animated toggle switches, interactive sliders, and live hardware telemetry
- * for the Samsung Galaxy S9 (SM-G960N starlte, Exynos 9810, Mali-G72).
+ * (SoC and display are detected at runtime, so the text is right on
+ * starlte/SM-G960N and hero2lte/SM-G935F alike).
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -342,6 +343,54 @@ static void read_sys_file(const char *path, char *out, size_t size) {
 		}
 		fclose(f);
 	}
+}
+
+/* Runtime SoC/display identification: the same ztsettings binary runs on
+ * Exynos 9810 (starlte) and Exynos 8890 (hero2lte) phones, so never hardcode
+ * the SoC name or panel resolution. soc_id reads e.g. "EXYNOS8890". */
+static void soc_display_name(char *out, size_t size)
+{
+	char id[128];
+	const char *paths[] = { "/sys/devices/soc0/soc_id",
+				"/proc/device-tree/compatible",
+				"/proc/device-tree/model", NULL };
+	for (int i = 0; paths[i]; i++) {
+		read_sys_file(paths[i], id, sizeof(id));
+		if (strcasestr(id, "8890") || strcasestr(id, "hero2lte") ||
+		    strcasestr(id, "S7 edge")) {
+			snprintf(out, size, "Samsung Exynos 8890 (14nm LPP)");
+			return;
+		}
+		if (strcasestr(id, "9810")) {
+			snprintf(out, size, "Samsung Exynos 9810 (10nm LPP)");
+			return;
+		}
+	}
+	snprintf(out, size, "Samsung Exynos 9810 (10nm LPP)");
+}
+
+static void soc_short_name(char *out, size_t size)
+{
+	char name[128];
+	soc_display_name(name, sizeof(name));
+	if (strstr(name, "8890"))
+		snprintf(out, size, "Exynos 8890");
+	else
+		snprintf(out, size, "Exynos 9810");
+}
+
+static void display_mode_str(char *out, size_t size)
+{
+	char vs[64];
+	int w = 0, h = 0;
+	read_sys_file("/sys/class/graphics/fb0/virtual_size", vs, sizeof(vs));
+	for (char *p = vs; *p; p++)
+		if (*p == ',')
+			*p = 'x';
+	if (sscanf(vs, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
+		snprintf(out, size, "Super AMOLED %dx%d @ 60.00 Hz", w, h);
+	else
+		snprintf(out, size, "Super AMOLED 1440x2960 @ 60.00 Hz");
 }
 
 /* The whole UI's animation speed, percent of what was measured on the Lumia */
@@ -1062,7 +1111,11 @@ static double draw_main(cairo_t *cr) {
 		app.battery_saver ? "battery saver on" : "profiles, boost, sleep");
 	y = zmc_entry(cr, y, "power management", detail, ACT_OPEN_PAGE, PAGE_POWER);
 
-	snprintf(detail, sizeof(detail), "Exynos 9810 (8 cores), %s", app.cpu_gov);
+	{
+		char soc[32];
+		soc_short_name(soc, sizeof(soc));
+		snprintf(detail, sizeof(detail), "%s (8 cores), %s", soc, app.cpu_gov);
+	}
 	y = zmc_entry(cr, y, "processor", detail, ACT_OPEN_PAGE, PAGE_CPU);
 
 	snprintf(detail, sizeof(detail), "3.5 GB RAM, swappiness %d", app.swappiness);
@@ -2838,7 +2891,11 @@ static double draw_cpu(cairo_t *cr) {
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "SoC Architecture", FONT_REGULAR, 13, MARGIN, y, 0);
 	zmc_fg(cr);
-	zmc_text(cr, "Samsung Exynos 9810 (10nm LPP)", FONT_SEMILIGHT, 20, MARGIN, y + 18, 0);
+	{
+		char soc[128];
+		soc_display_name(soc, sizeof(soc));
+		zmc_text(cr, soc, FONT_SEMILIGHT, 20, MARGIN, y + 18, 0);
+	}
 	y += 56;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
@@ -2942,7 +2999,11 @@ static double draw_gpu(cairo_t *cr) {
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "Display Hardware", FONT_REGULAR, 13, MARGIN, y, 0);
 	zmc_fg(cr);
-	zmc_text(cr, "Super AMOLED 1440x2960 @ 60.00 Hz", FONT_REGULAR, 15, MARGIN, y + 20, 0);
+	{
+		char mode[96];
+		display_mode_str(mode, sizeof(mode));
+		zmc_text(cr, mode, FONT_REGULAR, 15, MARGIN, y + 20, 0);
+	}
 	y += 52;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
