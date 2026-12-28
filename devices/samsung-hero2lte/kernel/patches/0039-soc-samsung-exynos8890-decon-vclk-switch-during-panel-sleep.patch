@@ -1,0 +1,72 @@
+From 225fdf65341556bcf4feb7e4a44f82688893f9a1 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 13:47:20 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: switch VCLK during panel
+ sleep cycle
+
+The live mux switch (even with HW trigger gated) glitches the DSI link.
+Do the switch while the panel is off: sleep in, switch mux in the idle
+gap, then sleep out and re-enable the panel.
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 30 ++++++++++++---------
+ 1 file changed, 18 insertions(+), 12 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index cdc136279..0d49af872 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -201,18 +201,19 @@ static void decon_vclk_switch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, switch_work.work);
+ 	struct device *dev = dv->dev;
+-	u32 frame, trig;
++	u32 frame;
+ 	int ret;
+ 
+ 	/*
+-	 * Switching the VCLK mux while DECON is actively scanning glitches the
+-	 * panel/DSI link (HSYNC timeout + FIFO underrun -> frozen image). Pause
+-	 * DECON's HW trigger, wait for the current transfer to finish, switch
+-	 * the mux in the idle gap, then re-arm the trigger.
++	 * Switching the VCLK mux while the panel is scanning glitches the
++	 * DSI link (HSYNC timeout + FIFO underrun -> frozen/black screen),
++	 * even with the HW trigger gated. Do the switch while the panel is
++	 * off: sleep in, switch the mux in the idle gap, then sleep out.
+ 	 */
+-	trig = readl(dv->regs + HW_SW_TRIG_CONTROL);
+-	writel(trig & ~HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
+-	wmb();
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0);	/* display off */
++	usleep_range(20000, 21000);
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0);	/* sleep in */
++	msleep(120);
+ 
+ 	ret = decon_wait_transfer_end(dv->regs);
+ 	if (ret)
+@@ -220,14 +221,19 @@ static void decon_vclk_switch(struct work_struct *work)
+ 
+ 	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+ 	if (ret) {
+-		writel(trig, dv->regs + HW_SW_TRIG_CONTROL);
+ 		dev_err(dev, "switching VCLK to the PLL: %d\n", ret);
++		/* try to recover the panel even on failure */
++		dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0);	/* sleep out */
++		msleep(120);
++		dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
+ 		return;
+ 	}
+ 
+-	/* restore HW trigger (keep existing auto-mask bit state) */
+-	writel(trig | HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
+-	wmb();
++	msleep(120);
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0);	/* sleep out */
++	msleep(120);
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0);	/* TE on */
++	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
+ 
+ 	frame = readl(dv->regs + DECON_FRAME_ID);
+ 	msleep(100);
+-- 
+2.98.0
+
