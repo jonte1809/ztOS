@@ -1,0 +1,203 @@
+From 2e1632d837362ccb4beb23aa30aa356ad9331377 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:07:42 +0100
+Subject: [PATCH] drm: sysfb: double-buffer hero2lte scanout via VPP base flip
+ (test E)
+
+Allocate a coherent back buffer in the DECON VCLK driver, copy into
+it in drm_sysfb_plane_helper_atomic_update (syncing from the front
+buffer first), then flip the VPP IDMA base address at transfer end.
+Copying into the scanned-out buffer races the scan and corrupts the
+first lines of the frame on the panel.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c   | 45 +++++++++++
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 89 +++++++++++++++++++++
+ 2 files changed, 134 insertions(+)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index e61c1f19e..6e1815788 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -22,6 +22,9 @@
+ 
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+ extern int exynos8890_decon_wait_transfer_end(void);
++extern int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
++extern int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
++extern int exynos8890_decon_flip(void);
+ #endif
+ 
+ struct drm_display_mode drm_sysfb_mode(unsigned int width,
+@@ -440,6 +443,48 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 
+ 	drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
++	/*
++	 * Double buffering on hero2lte: copy into the inactive coherent
++	 * buffer, then flip the VPP base address at transfer end. The
++	 * back buffer holds the frame from two commits ago, so sync it
++	 * from the front buffer first (damage-only blits into it would
++	 * leave stale pixels outside the damage). Without a back buffer
++	 * fall back to the old wait-then-copy-into-scanout path.
++	 */
++	{
++		void *back = NULL, *front = NULL;
++		size_t bufsize = 0;
++
++		if (!exynos8890_decon_back_buffer(&back, &bufsize)) {
++			struct iosys_map dst_map;
++			const void *srcfront;
++
++			exynos8890_decon_front_buffer(&front, &bufsize);
++			srcfront = front ? front :
++				(sysfb->fb_addr.is_iomem ? NULL : sysfb->fb_addr.vaddr);
++			if (!srcfront)
++				goto fallback_single;
++			if (srcfront)
++				memcpy(back, srcfront, bufsize);
++			iosys_map_set_vaddr(&dst_map, back);
++			drm_atomic_for_each_plane_damage(&iter, &damage) {
++				struct iosys_map dst = dst_map;
++				struct drm_rect dst_clip = plane_state->dst;
++
++				if (!drm_rect_intersect(&dst_clip, &damage))
++					continue;
++				iosys_map_incr(&dst, drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip));
++				blit_to_crtc(&dst, &dst_pitch, shadow_plane_state->data, fb, &damage,
++					     &shadow_plane_state->fmtcnv_state);
++			}
++			wmb();
++			exynos8890_decon_wait_transfer_end();
++			exynos8890_decon_flip();
++			drm_dev_exit(idx);
++			goto out_drm_gem_fb_end_cpu_access;
++		}
++	}
++fallback_single:
+ 	/* Wait for DECON transfer end before copying, to maximize idle time */
+ 	exynos8890_decon_wait_transfer_end();
+ #endif
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index ce603cf05..5b2e3041e 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <linux/clk.h>
++#include <linux/dma-mapping.h>
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/iopoll.h>
+@@ -103,6 +104,12 @@ struct decon_vclk {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 	void __iomem *dsim;
++	void __iomem *vpp;
++	void *back_buf;
++	dma_addr_t back_dma;
++	dma_addr_t front_dma;
++	size_t fb_size;
++	bool front_is_back;
+ 	struct clk *vclk;
+ 	struct clk *vclk_mux;
+ 	struct clk *pll;
+@@ -299,6 +306,67 @@ int exynos8890_decon_wait_transfer_end(void)
+ }
+ EXPORT_SYMBOL_GPL(exynos8890_decon_wait_transfer_end);
+ 
++/*
++ * Double buffering (test E): DECON window0 is fed by VPP IDMA plane0,
++ * whose base address register (0x74, shadow 0xb74) S-Boot pointed at
++ * the scanout framebuffer. Flipping that register (verified live on
++ * hardware: image went black when pointed elsewhere, recovered on
++ * restore) lets simpledrm copy into a second, coherent buffer that
++ * DECON is not scanning, then flip at transfer end. Copying straight
++ * into the scanned-out buffer races the scan (14 ms copy vs ~5 ms
++ * idle gap) and tears, visibly at the top of the frame.
++ */
++#define VPP_BASE_ADDR_Y		0x0074
++#define VPP_SHA_BASE_ADDR_Y	0x0b74
++#define VPP_PINGPONG_UPDATE	0x001c
++#define VPP_SRC_SIZE		0x0010
++
++static struct decon_vclk *decon_dv;
++
++int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
++int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
++int exynos8890_decon_flip(void);
++
++int exynos8890_decon_back_buffer(void **vaddr, size_t *size)
++{
++	if (!decon_dv || !decon_dv->back_buf)
++		return -ENODEV;
++	*vaddr = decon_dv->back_buf;
++	*size = decon_dv->fb_size;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(exynos8890_decon_back_buffer);
++
++/* NULL vaddr when the front buffer is the S-Boot scanout (sysfb owns it) */
++int exynos8890_decon_front_buffer(void **vaddr, size_t *size)
++{
++	if (!decon_dv || !decon_dv->back_buf)
++		return -ENODEV;
++	*vaddr = decon_dv->front_is_back ? decon_dv->back_buf : NULL;
++	*size = decon_dv->fb_size;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(exynos8890_decon_front_buffer);
++
++int exynos8890_decon_flip(void)
++{
++	struct decon_vclk *dv = decon_dv;
++	u32 target;
++
++	if (!dv || !dv->back_buf || !dv->vpp)
++		return -ENODEV;
++	target = (u32)(dv->front_is_back ? dv->front_dma : dv->back_dma);
++	writel(target, dv->vpp + VPP_BASE_ADDR_Y);
++	writel(target, dv->vpp + VPP_SHA_BASE_ADDR_Y);
++	wmb();
++	writel(1, dv->vpp + VPP_PINGPONG_UPDATE);
++	writel(DECON_SHADOW_UPDATE_GLOBAL, dv->regs + DECON_SHADOW_REG_UPDATE_REQ);
++	wmb();
++	dv->front_is_back = !dv->front_is_back;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(exynos8890_decon_flip);
++
+ static int decon_vclk_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -318,6 +386,27 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 	if (IS_ERR(dv->dsim))
+ 		return PTR_ERR(dv->dsim);
+ 	decon_regs = dv->regs;
++	/* set before the clk/bts setup below can fail the probe */
++	decon_dv = dv;
++	dv->vpp = devm_platform_ioremap_resource_byname(pdev, "vpp");
++	if (IS_ERR(dv->vpp))
++		dv->vpp = NULL;
++	if (dv->vpp) {
++		u32 sz = readl(dv->vpp + VPP_SRC_SIZE);
++		unsigned int w = sz & 0x1fff, h = (sz >> 16) & 0x1fff;
++
++		dv->front_dma = readl(dv->vpp + VPP_BASE_ADDR_Y);
++		if (w && h) {
++			dv->fb_size = (size_t)w * h * 4;
++			dv->back_buf = dma_alloc_coherent(dev, dv->fb_size,
++							  &dv->back_dma, GFP_KERNEL);
++			if (dv->back_buf)
++				dev_info(dev, "double buffer %zu bytes at %pad (front %pad)\n",
++					 dv->fb_size, &dv->back_dma, &dv->front_dma);
++			else
++				dev_warn(dev, "no coherent double buffer, single-buffered\n");
++		}
++	}
+ 
+ 	dv->pll = devm_clk_get(dev, "pll");
+ 	if (IS_ERR(dv->pll))
+-- 
+2.98.0
+

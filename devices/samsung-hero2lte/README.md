@@ -35,7 +35,7 @@ None of it is in a public git tree, so the patches come from
 patchwork.kernel.org (series 1002186, 1002209, 1012973, 1002211, 1002166), with
 the binding documents left out where they no longer applied, and the driver
 hunks rebased by hand onto 7.3 (`clk-pll`, `sec-common`, `sec-i2c`,
-`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 40 patches
+`clk-s2mps11`, `rtc-s5m`, `s2mps11`). Authorship is kept: 13 of the 41 patches
 are Ivaylo's.
 
 The whole tree, with authorship, is published as
@@ -153,6 +153,10 @@ ztOS adds twenty-three:
 - `0040` (test D): gated switch that also programs DECON internal VCLK/ECLK
   dividers, underrun HOLD_ONLY, freerun, SRAM share, DSIM HSYNC timeout 0x3f,
   clears sticky HSYNC_TOUT, and issues global shadow updates around the mux.
+
+- `0041` (test E): double buffering — simpledrm copies into a coherent back
+  buffer and flips the VPP IDMA base address at transfer end, instead of
+  writing into the buffer DECON is scanning (top-of-frame artifacts).
   (`simpledrm` still claimed to enable it, the driver still mapped the `vpp`
   resource and allocated a 16 MB back buffer that nothing used), keeps the
   transfer-end wait on the mapping the driver already holds instead of
@@ -210,7 +214,7 @@ the herolte port cover details that apply here too:
 
 | File | What it does |
 |---|---|
-| `kernel/patches/` | the 40 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
+| `kernel/patches/` | the 41 patches above, on mainline `a804c5742bff` (7.3, the start of the 7.4 merge window; the same base as dream2lte) |
 | `kernel/hero2lte.fragment` | the board config: only Exynos, simpledrm, pstore, reboot modes, S2MPS16 + MAX77838, SD card, USB gadget; hangs and oopses reboot |
 | `kernel/ztos.fragment` | the GSI's kernel contract, as for the S8+, with module version `-ztos-hero2lte` |
 | `kernel/init` | the initramfs: closes the MAX77854 MUIC's USB switch, then finds the root: `ztos.root=`, USERDATA or an ext4 labelled `ztos-root` (an SD card partition). Without one it stays up: logs on the screen, and a USB NCM link with a shell on 172.16.42.1 (the same IDs and addresses as `zboot-usb-gadget`), after pointing the MAX77854 MUIC's switch at the AP (S-Boot leaves it open; no mainline driver), with a shell on port 23 (`nc`); the devices still waiting on probe deferral are printed on the screen, and any button reboots to TWRP |
@@ -227,7 +231,7 @@ BUSYBOX=/path/to/busybox.static D2L_SRC=/path/to/dream2lte-mainline STOCK_BOOT=s
 ```
 
 That was re-run from scratch on 2026-12-27 with ARM GNU toolchain 14.3.rel1
-and the stock `G935FXXU8EVH3` `boot.img`: all 40 patches applied to mainline
+and the stock `G935FXXU8EVH3` `boot.img`: all 41 patches applied to mainline
 7.3, the build passed the GSI kernel contract with no warnings in the device
 files, and the packed `out/ztos-hero2lte-boot.img` (7.3.0-ztos-hero2lte,
 dev-recovery, uncompressed) is 31,787,008 bytes, inside the 40 MiB BOOT
