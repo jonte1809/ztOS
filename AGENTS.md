@@ -52,7 +52,8 @@ here rather than relying on one agent's chat memory.
   (see git log for the exact commit).
 - **Physical phone attached (2026-12-27):** a hero2lte (adb serial
   `988627464c444d585a`, TWRP, `product:Galaxy_S7_Edge device:hero2lte`) is in
-  **sideload mode** (`adb devices` shows `sideload usb:3-3`). User asked to
+  **sideload mode** (`adb devices` shows `sideload usb:3-3`) — superseded below:
+  flashing succeeded 2026-12-27/28 (see "Flashed + booted successfully"). User asked to
   flash the built zip: `adb sideload out/ztOS-hero2lte-0.2.3-BETA-1.3-20261227.zip`
   (installer formats USERDATA, flashes BOOT, leaves RECOVERY/EFS; then Reboot ->
   System). Record flash result and any boot/ssh/touch/GPU observations here.
@@ -116,7 +117,7 @@ here rather than relying on one agent's chat memory.
       freerun/update_req, and sets clocks (dpll/vclk_leaf/eclk 42/42/168, DISP DFS 400);
       trigger uses HW_TRIG_EN bit4 path (mainline currently `0x1010` has bit12+bit4).
       Downstream VPP/IDMA exists (`vpp/`) but our simpledrm copies into S-Boot scanout.
-    - **Next debug/fix plan (not done):** (A) build test boot with `samsung,switch-delay-ms`
+    - **Debug/fix plan (historical, superseded by tests A–F below):** (A) build test boot with `samsung,switch-delay-ms`
       set very large to confirm freeze is tied to live VCLK mux switch vs artifacts at 30 Hz;
       (B) if tied to switch, align DECON/clock init with downstream (internal dividers,
       underrun scheme, porch, proper stop/reset/clock ordering around switch, trigger bits)
@@ -159,8 +160,9 @@ here rather than relying on one agent's chat memory.
    `patches/*.patch` into `$BUILD_DIR/linux.stamp` and refuses to reuse a tree
    built from a different series — delete `$BUILD_DIR/linux` (and `out`/`modules`)
    or use a fresh `BUILD_DIR` when the series changes.
-3. Patch authorship is kept (currently 13 Ivaylo Ivanov / 23 homecharlygit of
-   42 patches; 0036 is homecharlygit cleanup of 0032–0035). Base is mainline
+3. Patch authorship is kept (original 36: 13 Ivaylo Ivanov / 23 homecharlygit;
+   0036 is homecharlygit cleanup of 0032–0035; 0037–0042 added locally
+   2026-12-28 by the ztOS build, total 42). Base is mainline
    `a804c5742bff224d4cb4d25dd383554d598be32b` (Linux 7.3, start of 7.4 merge
    window; same base as dream2lte).
 4. When changing the patch series or build, update: `devices/samsung-hero2lte/README.md`
@@ -179,7 +181,7 @@ here rather than relying on one agent's chat memory.
 
 - Branch `samsung-hero2lte` pushed to `origin/samsung-hero2lte` (`bc479b1`,
   `412725b` contain the 0036 patch + docs/build-script updates + AGENTS notes).
-  Local worktree now only has `AGENTS.md` modified (this handoff update).
+  (This file is updated after every user message/change; check `git status`.)
 - **Kernel/boot image build: verified.** Full `build-boot.sh --dev-recovery`
   with 42 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
   (Linux 7.3.0-ztos-hero2lte, GSI kernel contract passed, zero warnings in
@@ -189,7 +191,7 @@ here rather than relying on one agent's chat memory.
     (also in `.sha256`). `ANDROID!` boot image, page 2048, kernel 31,394,304 B,
     ramdisk 512 B, dt 387,072 B. Its DTBH table is byte-identical to the stock
     `G935FXXU8EVH3` table.
-  - Built tree: `/mnt/hdd/ztos-cache/build-hero2lte/linux` (HEAD `6bdc6eedf`,
+  - Built tree: `/mnt/hdd/ztos-cache/build-hero2lte/linux` (HEAD `591e369a0` = 0042 applied,
     0036 applied via `git am`), `.../out`, `.../modules`, shim build
     `.../shim/shim.bin`; build trace `/mnt/hdd/ztos-cache/xtrace.log`.
 - **System build + TWRP zip:** verified (see above); artifacts in `out/` (git-ignored).
@@ -201,7 +203,7 @@ here rather than relying on one agent's chat memory.
   DSIM `INTSRC=0x01080000` still shows HSYNC_TOUT (bit19) sticky; DECON `INT_PENDING=0x01001000` (VSTATUS+FRAME_DONE) but NO FIFO_LEVEL underrun bit8 (unlike post-switch freeze which had bit8). 30 frames/500ms = 60fps. Clk summary: `mout_disp0_sclk_disp0_decon0_vclk0`/`gout_...` = 26 MHz, `fout_disp_pll` 42 MHz not muxed.
   => **Freeze was caused by the live VCLK mux switch in `exynos8890-decon-vclk.c`.** Baseline artifacts likely from 26 MHz VCLK being too slow for 60 Hz panel timing (HSYNC_TOUT), plus DECON internal dividers/porch/underrun not programmed like downstream.
 - **Test boot B (built 2026-12-28, patch 0037):** gated DECON `HW_TRIG_EN` around VCLK mux switch + set GPU to 650 MHz. Flashed/tested: **still froze around ~30 s** (VCLK switch logged at 31.8s, SSH stayed alive). So trigger-gating alone did not make the live mux switch safe; GPU 650 MHz at 800 mV BUCK6 was also suspect (user reported freeze confirms 800 mV too low for 650 MHz on this bin).
-- **Test boot B2 (built 2026-12-28, patch 0038):** raised S2MPS16 BUCK6 (VDD_G3D) from 800 mV (0x50) to 900 mV (0x60) in `s2mps11.c` (fixed voltage; no GPU OPP table wired in DT). BUCK6 DT `regulator-max-microvolt` is already 1000000 uV. Artifact: `out/ztos-hero2lte-boot-testB2-buck6-900mv-gpu650.img` (sha256 `8a16fa197a3550f1ad1926fddb08df3e6662c10deb3261764a248161b4078072`). Not flashed/tested yet. Patches 0037+0038 in source. Note: 30s freeze may still be the VCLK mux switch itself (not only GPU voltage) — needs retest.
+- **Test boot B2 (built 2026-12-28, patch 0038):** raised S2MPS16 BUCK6 (VDD_G3D) from 800 mV (0x50) to 900 mV (0x60) in `s2mps11.c` (fixed voltage; no GPU OPP table wired in DT). BUCK6 DT `regulator-max-microvolt` is already 1000000 uV. Artifact: `out/ztos-hero2lte-boot-testB2-buck6-900mv-gpu650.img` (sha256 `8a16fa197a3550f1ad1926fddb08df3e6662c10deb3261764a248161b4078072`). Superseded by test D before flashing (0037+0038 included in D).
 - **Test boot C (built 2026-12-28, patch 0039):** does the 42 MHz VCLK mux switch during a panel sleep cycle (display off, sleep in, switch, sleep out, display on) instead of gating HW trigger. GPU 650 MHz / BUCK6 900 mV. Artifact: `out/ztos-hero2lte-boot-testC-sleep-switch-gpu650.img` (sha256 `3f6ad40b17993439f189357d84532e70d49134250db550829abfc8265668d8c4`). **Flashed/tested 2026-12-28: screen goes BLACK at ~30s switch (no longer freezes on a frame) — sleep-cycle switch also fails to recover the panel at 42 MHz. SSH stays alive.**
 - **Artifact photo (2026-12-28, test D, user-supplied):** lock screen (wallpaper "07 Monday") renders correctly except a full-width strip of colorful static noise over roughly the first ~70 lines at the very top; below that the image is clean. Random-noise (not shifted/teared image) over the first lines points to FIFO underrun / DSC corruption at frame start (DECON INTPEND bit8 FIFO_LEVEL is indeed set live) and/or the in-place copy racing the scan. Test E (double buffering) is the next experiment; if artifacts persist on E, next suspects are BTS QoS effectiveness under GPU load, PCLK 133 vs downstream 66 MHz, and frame-start VPP/DECON timing (porch vfp=3).
   - **User clarification (2026-12-28): artifacts appear ONLY when something moves at the top; idle screen has no artifacts.** That ties them to top damage-rect copies (status-bar frost strip updates) racing the scan — precisely what test E's double buffering addresses. It also rules out steady-state timing/porch causes (idle frame is clean at the same clocks).
@@ -211,7 +213,7 @@ here rather than relying on one agent's chat memory.
 - **Test boot F (built 2026-12-28, patch 0042 = E + watchdog fix):** watchdog only sleep-cycles when DECON line counter shows it is scanning. Artifact: `out/ztos-hero2lte-boot-testF-doublebuffer-watchdogfix-gpu650.img` (sha256 `a096bd6cf2dbb9b7f67ab84ec6a3ae0cc8836992c71bb20ed97e0adfe4070bac`). **Built only, NOT flashed; phone currently in TWRP after D panic. Flash F next.**
 - **Live-switch conclusion so far:** three attempts at the 42 MHz switch all break the panel (plain switch = freeze, HW-trigger-gated = freeze/black, sleep-cycle = black). Next attempt must NOT switch blindly again: program DECON/DSIM registers like downstream `decon_reg_init_probe` (internal VCLK/ECLK dividers, underrun scheme, DISPIF porch, `update_req_global`, DSIM HSYNC timeout) and/or verify the correct mux node (`_VCLK0_USER` vs leaf `VCLK0`) before flashing.
   - Live-reg check (test C phone): porch/underrun/freerun/SRAM-share/DSIM-timeout already match downstream (timing0=0x000f0003, ctrl 0x80=0x01000017, DSIM timeout1=0x3f). **Differences:** internal divider regs 0xf4/0xf8 = 0 (downstream writes 0x00030001/0x00010001), trigger 0x70=0x1010, PCLK 133 MHz (downstream table 66 MHz, but downstream `decon_f_set_clocks` has PCLK/ACLK as TODO, so not touched in D). Mux node verified: leaf `CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0` rate goes 26->42 MHz on switch, correct node.
-- **Test boot D (built 2026-12-28, patch 0040):** gated switch + downstream register programming (internal dividers, HOLD_ONLY, freerun, SRAM off, DSIM HSYNC timeout/clear, global shadow updates around mux). Artifact: `out/ztos-hero2lte-boot-testD-regs-gpu650.img` (sha256 `8c84592f57f5d7a22d889948539e3c27499903a9221e0f23afea5b90f7500613`). **Flashed/tested 2026-12-28: switch logged clean (`vclk=00030001 eclk=00010001`), DECON runs 60 fps after switch, no watchdog sleep cycles. User visual check pending.**
+- **Test boot D (built 2026-12-28, patch 0040):** gated switch + downstream register programming (internal dividers, HOLD_ONLY, freerun, SRAM off, DSIM HSYNC timeout/clear, global shadow updates around mux). Artifact: `out/ztos-hero2lte-boot-testD-regs-gpu650.img` (sha256 `8c84592f57f5d7a22d889948539e3c27499903a9221e0f23afea5b90f7500613`). **Flashed/tested 2026-12-28: switch logged clean (`vclk=00030001 eclk=00010001`), DECON runs 60 fps after switch. Later: user photo showed top-line artifacts on motion (above), and the kernel panicked at 399 s in the watchdog (see F entry).**
 - **ztsettings device-info bug (fixed 2026-12-28, source + deployed binary):** Settings showed "1440x2960" and "Exynos 9810" because `ztmetro/settings/ztsettings.c` hardcoded starlte strings. Fixed with runtime detection: SoC name from `/sys/devices/soc0/soc_id` (EXYNOS8890->"Samsung Exynos 8890 (14nm LPP)", 9810 fallback), resolution from `/sys/class/graphics/fb0/virtual_size` (actual 1440x2560 @60 on hero2lte). Rebuilt aarch64 `ztsettings` against system sysroot, deployed to phone `/usr/local/bin/ztsettings` (backup `.bak-s9`) and into `ztos-work/hero2lte/root/usr/local/bin/`. Follow-up same day: fixed the remaining S9 strings too — GPU (Mali-T880 MP12 Midgard, steps 260/338/419/546/650), clusters (Cortex-A53 / M1 Mongoose, freq ranges from cpufreq policy files w/ 8890 stock fallbacks 1690/2600), RAM hub entry (computed from sysinfo, ~4.0 GB), LPDDR4 (not 4X), UFS 2.0, fuel gauge MAX17050, battery info from `charge_full_design`+`health` (3503 mAh, Good on this phone). All via cached `soc_is_exynos8890()` helper; 9810 branches retained for starlte. Rebuilt + redeployed to phone and system root.
 
 ## Host build environment (this machine; persistent scratch under `/mnt/hdd/tmp`)
