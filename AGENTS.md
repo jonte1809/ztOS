@@ -15,7 +15,7 @@ here rather than relying on one agent's chat memory.
   in this repo, based on `jonte1809/ztOS` branch `samsung-hero2lte`, plus
   improvements; commit and push when verified.
 - **Done and verified:**
-  - Kernel + boot image built from scratch with 47 patches and stock
+  - Kernel + boot image built from scratch with 48 patches and stock
     `G935FXXU8EVH3` DTBH: `out/ztos-hero2lte-boot.img` 31,787,008 B, sha256
     `64323ac13afb1800ba4b09c3308250a890de01d4ca017946a20e49f0d152064b`
     (details below).
@@ -149,7 +149,7 @@ here rather than relying on one agent's chat memory.
   which merges `homecharlygit/ztOS` S8+ (`dream2lte`) tooling/tree and upstream
   `Zerone-Laboratories/ztOS`.
 - Repo documentation:
-  - `devices/samsung-hero2lte/README.md` — device layer, all 47 patches, build/install steps, hardware state.
+  - `devices/samsung-hero2lte/README.md` — device layer, all 48 patches, build/install steps, hardware state.
   - `README.md` — top-level ztOS README, has a Galaxy S7 edge section.
   - `installer/README.md` — installer/build documentation incl. hero2lte.
 - No physical S7 edge is attached to this machine. Never claim hardware
@@ -167,8 +167,8 @@ here rather than relying on one agent's chat memory.
    built from a different series — delete `$BUILD_DIR/linux` (and `out`/`modules`)
    or use a fresh `BUILD_DIR` when the series changes.
 3. Patch authorship is kept (original 36: 13 Ivaylo Ivanov / 23 homecharlygit;
-   0036 is homecharlygit cleanup of 0032–0035; 0037–0047 added locally
-   2026-12-28 by the ztOS build, total 47). Base is mainline
+   0036 is homecharlygit cleanup of 0032–0035; 0037–0048 added locally
+   2026-12-28 by the ztOS build, total 48). Base is mainline
    `a804c5742bff224d4cb4d25dd383554d598be32b` (Linux 7.3, start of 7.4 merge
    window; same base as dream2lte).
 4. When changing the patch series or build, update: `devices/samsung-hero2lte/README.md`
@@ -189,7 +189,7 @@ here rather than relying on one agent's chat memory.
   `412725b` contain the 0036 patch + docs/build-script updates + AGENTS notes).
   (This file is updated after every user message/change; check `git status`.)
 - **Kernel/boot image build: verified.** Full `build-boot.sh --dev-recovery`
-  with 47 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
+  with 48 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
   (Linux 7.3.0-ztos-hero2lte, GSI kernel contract passed, zero warnings in
   device files; `-Wmissing-prototypes` warnings fixed by 0036).
   - `out/ztos-hero2lte-boot.img`: 31,787,008 bytes (<= 40 MiB BOOT limit),
@@ -223,7 +223,9 @@ here rather than relying on one agent's chat memory.
 - **Test boot H (built 2026-12-28, patch 0044 = G + inactive-buffer fix):** copy into whichever buffer is inactive (scanout WC-remapped by DECON driver); pre-copy from the active plain vaddr. Artifact: `out/ztos-hero2lte-boot-testH-doublebuffer-fix2.img` (sha256 `db59289f317ff6ba4c3d1e42597393d9b3f807f14bdd07c9d4755ffc180f19d6`). **Flashed/tested 2026-12-28: booted OK (double buffer alloc + clean switch in dmesg) but UI "super laggy" (user) — full-frame pre-copy through WC mapping + serialized transfer-end wait every commit.**
 - **Test boot I (built 2026-12-28, patch 0045 = H + fast sync):** skip pre-copy rows covered by full-width damage; flip without transfer-end wait (VPP pingpong latch). Artifact: `out/ztos-hero2lte-boot-testI-doublebuffer-fast.img` (sha256 `7a03b432d49e3a4e33891e42941574fffb3093bbd999131ed927596eb21c1b02`). **Flashed/tested 2026-12-28: lag better but ~36-45 Hz (user), top artifacts STILL there on motion. "Went black" was idle screen-off (ztmetro log), not a crash. Progress proven insufficient: double buffering alone does not fix artifacts. RAM dump of displayed buffer during animation (scanout-anim.bin, top300 png) is perfectly clean -> transmission-side FIFO starvation at frame start under copy/GPU bursts.**
 - **Test boot J (built 2026-12-28, patch 0046 = I + synced buffers):** after each flip, copy damage rects to the other buffer so steady-state commits need no pre-copy. Artifact: `out/ztos-hero2lte-boot-testJ-synced-fast.img` (sha256 `830e0a0c24d7950e55e20328712b393dfb475aab3bb6a3bc92c03b5988bd5720`). **Flashed/tested 2026-12-28: booted OK. Later found black-screen-after-wake bug: after screen off/on cycle DECON halts waiting for panel TE (frame counter frozen, watchdog idle-logging every 544 ms) and J's scanning-guard refused recovery; recovered by reboot. (Earlier "black" reports on I/J were mostly idle screen-off.)**
-- **Test boot K (built 2026-12-28, patch 0047 = J + screen-state watchdog):** simpledrm reports connector on/off; watchdog sleep-cycles only while on. Artifact: `out/ztos-hero2lte-boot-testK-screenstate.img` (sha256 `1157e2ae6f40337075c5840dd757adfefa1526a1939f2284450bc2068eaa5e34`). **Flashed/tested 2026-12-28: booted OK; manual POWER toggle off/on via SSH vkey survived (DECON 60 fps after on, no panic/watchdog spam). Lag + top-artifact verdicts still pending from user (animate at top; also test a longer idle screen-off then wake).**
+- **Test boot K (built 2026-12-28, patch 0047 = J + screen-state watchdog):** simpledrm reports connector on/off; watchdog sleep-cycles only while on. Artifact: `out/ztos-hero2lte-boot-testK-screenstate.img` (sha256 `1157e2ae6f40337075c5840dd757adfefa1526a1939f2284450bc2068eaa5e34`). **Flashed/tested 2026-12-28: booted OK; manual POWER toggle off/on via SSH vkey survived (DECON 60 fps after on, no panic/watchdog spam). Lag + top-artifact verdicts from user: ~50 Hz feel, top artifacts STILL on motion, on/off cycle works.**
+  - **K-era diagnostics:** porch/VPP QoS/burst/FIFO-size live regs all match downstream exactly; BTS QoS active (disp prio 8/MO/timeout, GPU prio 4). RAM dump during animation clean. Remaining suspect: flip latching mid-scan (wait removed in I).
+- **Test boot L (built 2026-12-28, patch 0048 = K + flip wait restored):** Artifact: `out/ztos-hero2lte-boot-testL-flipwait.img` (sha256 `ab0ff28e0f02507d40fa8341c511a4a6a2470693021b87f4dd4bfa1f5713d4eb`). **Built only, NOT flashed. Flash L next; verdict on lag + top artifacts.**
 - **Live-switch conclusion so far:** three attempts at the 42 MHz switch all break the panel (plain switch = freeze, HW-trigger-gated = freeze/black, sleep-cycle = black). Next attempt must NOT switch blindly again: program DECON/DSIM registers like downstream `decon_reg_init_probe` (internal VCLK/ECLK dividers, underrun scheme, DISPIF porch, `update_req_global`, DSIM HSYNC timeout) and/or verify the correct mux node (`_VCLK0_USER` vs leaf `VCLK0`) before flashing.
   - Live-reg check (test C phone): porch/underrun/freerun/SRAM-share/DSIM-timeout already match downstream (timing0=0x000f0003, ctrl 0x80=0x01000017, DSIM timeout1=0x3f). **Differences:** internal divider regs 0xf4/0xf8 = 0 (downstream writes 0x00030001/0x00010001), trigger 0x70=0x1010, PCLK 133 MHz (downstream table 66 MHz, but downstream `decon_f_set_clocks` has PCLK/ACLK as TODO, so not touched in D). Mux node verified: leaf `CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0` rate goes 26->42 MHz on switch, correct node.
 - **Test boot D (built 2026-12-28, patch 0040):** gated switch + downstream register programming (internal dividers, HOLD_ONLY, freerun, SRAM off, DSIM HSYNC timeout/clear, global shadow updates around mux). Artifact: `out/ztos-hero2lte-boot-testD-regs-gpu650.img` (sha256 `8c84592f57f5d7a22d889948539e3c27499903a9221e0f23afea5b90f7500613`). **Flashed/tested 2026-12-28: switch logged clean (`vclk=00030001 eclk=00010001`), DECON runs 60 fps after switch. Later: user photo showed top-line artifacts on motion (above), and the kernel panicked at 399 s in the watchdog (see F entry).**
@@ -326,7 +328,7 @@ Staging happens in `ztos-work/hero2lte/twrp-zip`; the root tarball is > 1.5 GB.
 flashes BOOT and verifies. Installation docs: TWRP -> Install zip; keep TWRP in
 RECOVERY.
 
-## Kernel patch series quick reference (47 patches on mainline 7.3)
+## Kernel patch series quick reference (48 patches on mainline 7.3)
 
 Patches live in `devices/samsung-hero2lte/kernel/patches/`. Read the device
 README for the full table. Key ones:
