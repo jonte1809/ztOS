@@ -15,7 +15,7 @@ here rather than relying on one agent's chat memory.
   in this repo, based on `jonte1809/ztOS` branch `samsung-hero2lte`, plus
   improvements; commit and push when verified.
 - **Done and verified:**
-  - Kernel + boot image built from scratch with 39 patches and stock
+  - Kernel + boot image built from scratch with 40 patches and stock
     `G935FXXU8EVH3` DTBH: `out/ztos-hero2lte-boot.img` 31,787,008 B, sha256
     `64323ac13afb1800ba4b09c3308250a890de01d4ca017946a20e49f0d152064b`
     (details below).
@@ -142,7 +142,7 @@ here rather than relying on one agent's chat memory.
   which merges `homecharlygit/ztOS` S8+ (`dream2lte`) tooling/tree and upstream
   `Zerone-Laboratories/ztOS`.
 - Repo documentation:
-  - `devices/samsung-hero2lte/README.md` — device layer, all 39 patches, build/install steps, hardware state.
+  - `devices/samsung-hero2lte/README.md` — device layer, all 40 patches, build/install steps, hardware state.
   - `README.md` — top-level ztOS README, has a Galaxy S7 edge section.
   - `installer/README.md` — installer/build documentation incl. hero2lte.
 - No physical S7 edge is attached to this machine. Never claim hardware
@@ -160,7 +160,7 @@ here rather than relying on one agent's chat memory.
    built from a different series — delete `$BUILD_DIR/linux` (and `out`/`modules`)
    or use a fresh `BUILD_DIR` when the series changes.
 3. Patch authorship is kept (currently 13 Ivaylo Ivanov / 23 homecharlygit of
-   39 patches; 0036 is homecharlygit cleanup of 0032–0035). Base is mainline
+   40 patches; 0036 is homecharlygit cleanup of 0032–0035). Base is mainline
    `a804c5742bff224d4cb4d25dd383554d598be32b` (Linux 7.3, start of 7.4 merge
    window; same base as dream2lte).
 4. When changing the patch series or build, update: `devices/samsung-hero2lte/README.md`
@@ -181,7 +181,7 @@ here rather than relying on one agent's chat memory.
   `412725b` contain the 0036 patch + docs/build-script updates + AGENTS notes).
   Local worktree now only has `AGENTS.md` modified (this handoff update).
 - **Kernel/boot image build: verified.** Full `build-boot.sh --dev-recovery`
-  with 39 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
+  with 40 patches + stock `G935FXXU8EVH3` boot image succeeded from scratch
   (Linux 7.3.0-ztos-hero2lte, GSI kernel contract passed, zero warnings in
   device files; `-Wmissing-prototypes` warnings fixed by 0036).
   - `out/ztos-hero2lte-boot.img`: 31,787,008 bytes (<= 40 MiB BOOT limit),
@@ -205,6 +205,8 @@ here rather than relying on one agent's chat memory.
 - **Test boot C (built 2026-12-28, patch 0039):** does the 42 MHz VCLK mux switch during a panel sleep cycle (display off, sleep in, switch, sleep out, display on) instead of gating HW trigger. GPU 650 MHz / BUCK6 900 mV. Artifact: `out/ztos-hero2lte-boot-testC-sleep-switch-gpu650.img` (sha256 `3f6ad40b17993439f189357d84532e70d49134250db550829abfc8265668d8c4`). **Flashed/tested 2026-12-28: screen goes BLACK at ~30s switch (no longer freezes on a frame) — sleep-cycle switch also fails to recover the panel at 42 MHz. SSH stays alive.**
 - **Known-good fallback:** test A image (`out/ztos-hero2lte-boot-testA-noswitch-delay.img`, sha256 `864e5c406d5af3580f9d5b7c2b625ae771fb80347381e9e1e6f98eca8e9c1a66`) — 26 MHz VCLK, no switch, no freeze, only top-bar artifacts. Re-flash this if screen is black.
 - **Live-switch conclusion so far:** three attempts at the 42 MHz switch all break the panel (plain switch = freeze, HW-trigger-gated = freeze/black, sleep-cycle = black). Next attempt must NOT switch blindly again: program DECON/DSIM registers like downstream `decon_reg_init_probe` (internal VCLK/ECLK dividers, underrun scheme, DISPIF porch, `update_req_global`, DSIM HSYNC timeout) and/or verify the correct mux node (`_VCLK0_USER` vs leaf `VCLK0`) before flashing.
+  - Live-reg check (test C phone): porch/underrun/freerun/SRAM-share/DSIM-timeout already match downstream (timing0=0x000f0003, ctrl 0x80=0x01000017, DSIM timeout1=0x3f). **Differences:** internal divider regs 0xf4/0xf8 = 0 (downstream writes 0x00030001/0x00010001), trigger 0x70=0x1010, PCLK 133 MHz (downstream table 66 MHz, but downstream `decon_f_set_clocks` has PCLK/ACLK as TODO, so not touched in D). Mux node verified: leaf `CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0` rate goes 26->42 MHz on switch, correct node.
+- **Test boot D (built 2026-12-28, patch 0040):** gated switch + downstream register programming (internal dividers, HOLD_ONLY, freerun, SRAM off, DSIM HSYNC timeout/clear, global shadow updates around mux). Artifact: `out/ztos-hero2lte-boot-testD-regs-gpu650.img` (sha256 `8c84592f57f5d7a22d889948539e3c27499903a9221e0f23afea5b90f7500613`). **Built only, NOT flashed** (phone still on test C/black until reflashed; test A is fallback).
 
 ## Host build environment (this machine; persistent scratch under `/mnt/hdd/tmp`)
 
@@ -303,7 +305,7 @@ Staging happens in `ztos-work/hero2lte/twrp-zip`; the root tarball is > 1.5 GB.
 flashes BOOT and verifies. Installation docs: TWRP -> Install zip; keep TWRP in
 RECOVERY.
 
-## Kernel patch series quick reference (39 patches on mainline 7.3)
+## Kernel patch series quick reference (40 patches on mainline 7.3)
 
 Patches live in `devices/samsung-hero2lte/kernel/patches/`. Read the device
 README for the full table. Key ones:

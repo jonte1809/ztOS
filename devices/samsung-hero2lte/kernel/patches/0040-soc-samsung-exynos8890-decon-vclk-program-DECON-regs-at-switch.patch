@@ -1,0 +1,130 @@
+From ea25fc94f944083348869c28e358282907a89ef9 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 13:53:41 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: program DECON/DSIM regs
+ at switch (test D)
+
+Plain, trigger-gated and sleep-cycle switches to the 42 MHz PLL all
+break the panel. Gate the HW trigger, wait for transfer end, program
+the downstream decon_reg_init_probe register set (internal VCLK/ECLK
+dividers 0x00030001/0x00010001, underrun HOLD_ONLY, freerun, SRAM
+share off, DSIM HSYNC timeout 0x3f, clear sticky HSYNC_TOUT), issue a
+global shadow update, switch the mux, update again and re-arm.
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 83 ++++++++++++++++-----
+ 1 file changed, 63 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 0d49af872..ce603cf05 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -197,43 +197,86 @@ static int decon_wait_transfer_end(void __iomem *regs)
+ #define HW_SW_TRIG_CONTROL		0x0070
+ #define HW_TRIG_EN			BIT(4)
+ 
++#define DECON_SHADOW_REG_UPDATE_REQ	0x0060
++#define DECON_SHADOW_UPDATE_GLOBAL	BIT(31)
++#define DECON_VCLK_DIVIDER_CONTROL	0x00f4
++#define DECON_ECLK_DIVIDER_CONTROL	0x00f8
++#define DECON_SRAM_SHARE_ENABLE		0x0030
++#define DECON_DISPIF_CONTROL		0x0080
++#define DECON_DISPIF_FREE_RUN		BIT(4)
++#define DECON_DISPIF_UNDERRUN_MASK	(0x3 << 12)
++#define DSIM_TIMEOUT1			0x0018
++#define DSIM_HSYNC_TOUT_MASK		0xff
++#define DSIM_HSYNC_TOUT_3F		0x3f
++
+ static void decon_vclk_switch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, switch_work.work);
+ 	struct device *dev = dv->dev;
+-	u32 frame;
++	u32 frame, trig, ctrl;
+ 	int ret;
+ 
+ 	/*
+-	 * Switching the VCLK mux while the panel is scanning glitches the
+-	 * DSI link (HSYNC timeout + FIFO underrun -> frozen/black screen),
+-	 * even with the HW trigger gated. Do the switch while the panel is
+-	 * off: sleep in, switch the mux in the idle gap, then sleep out.
++	 * Test D: previous attempts (plain switch, trigger-gated switch,
++	 * sleep-cycle switch) all broke the panel at 42 MHz. This time,
++	 * in the transfer-end idle gap with the HW trigger gated, also
++	 * program the DECON/DSIM registers the way Samsung's
++	 * decon_reg_init_probe() does for a bootloader-running panel:
++	 * internal VCLK/ECLK dividers (dual-DSI values), underrun scheme
++	 * HOLD_ONLY, freerun on, SRAM share off, DSIM HSYNC timeout 0x3f,
++	 * then a global shadow-register update around the mux switch.
++	 * S-Boot left the internal divider registers at 0.
+ 	 */
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0);	/* display off */
+-	usleep_range(20000, 21000);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x10, 0);	/* sleep in */
+-	msleep(120);
+-
+-	ret = decon_wait_transfer_end(dv->regs);
++	trig = readl(dv->regs + HW_SW_TRIG_CONTROL);
++	writel(trig & ~HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
++	wmb();
++
++	for (int i = 0; i < 3; i++) {
++		ret = decon_wait_transfer_end(dv->regs);
++		if (!ret)
++			break;
++	}
+ 	if (ret)
+ 		dev_info(dev, "no transfer to the panel seen\n");
+ 
++	writel(0x00030001, dv->regs + DECON_VCLK_DIVIDER_CONTROL);
++	writel(0x00010001, dv->regs + DECON_ECLK_DIVIDER_CONTROL);
++
++	ctrl = readl(dv->regs + DECON_SRAM_SHARE_ENABLE);
++	writel(ctrl & ~(BIT(4) | BIT(0)), dv->regs + DECON_SRAM_SHARE_ENABLE);
++
++	ctrl = readl(dv->regs + DECON_DISPIF_CONTROL);
++	ctrl &= ~DECON_DISPIF_UNDERRUN_MASK;	/* HOLD_ONLY */
++	ctrl |= DECON_DISPIF_FREE_RUN;
++	writel(ctrl, dv->regs + DECON_DISPIF_CONTROL);
++
++	ctrl = readl(dv->dsim + DSIM_TIMEOUT1);
++	ctrl = (ctrl & ~DSIM_HSYNC_TOUT_MASK) | DSIM_HSYNC_TOUT_3F;
++	writel(ctrl, dv->dsim + DSIM_TIMEOUT1);
++	/* clear sticky HSYNC_TOUT / FRAME_DONE indications */
++	writel(BIT(19) | BIT(24), dv->dsim + DSIM_INTSRC);
++
++	writel(DECON_SHADOW_UPDATE_GLOBAL, dv->regs + DECON_SHADOW_REG_UPDATE_REQ);
++	wmb();
++	usleep_range(1000, 2000);
++
+ 	ret = clk_set_parent(dv->vclk_mux, dv->pll_mux);
+ 	if (ret) {
++		writel(trig | HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
+ 		dev_err(dev, "switching VCLK to the PLL: %d\n", ret);
+-		/* try to recover the panel even on failure */
+-		dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0);	/* sleep out */
+-		msleep(120);
+-		dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
+ 		return;
+ 	}
+ 
+-	msleep(120);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x11, 0);	/* sleep out */
+-	msleep(120);
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE_PARAM, 0x35, 0);	/* TE on */
+-	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
++	writel(DECON_SHADOW_UPDATE_GLOBAL, dv->regs + DECON_SHADOW_REG_UPDATE_REQ);
++	wmb();
++	writel(trig | HW_TRIG_EN, dv->regs + HW_SW_TRIG_CONTROL);
++	wmb();
++
++	dev_info(dev, "post-switch div vclk=%08x eclk=%08x ctrl=%08x trig=%08x\n",
++		 readl(dv->regs + DECON_VCLK_DIVIDER_CONTROL),
++		 readl(dv->regs + DECON_ECLK_DIVIDER_CONTROL),
++		 readl(dv->regs + DECON_DISPIF_CONTROL),
++		 readl(dv->regs + HW_SW_TRIG_CONTROL));
+ 
+ 	frame = readl(dv->regs + DECON_FRAME_ID);
+ 	msleep(100);
+-- 
+2.98.0
+
