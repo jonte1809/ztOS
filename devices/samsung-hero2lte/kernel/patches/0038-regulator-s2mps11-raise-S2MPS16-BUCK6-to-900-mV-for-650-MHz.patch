@@ -1,0 +1,37 @@
+From 9fc0cfe81564202ede65d9ebd403d710d082e8e1 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 01:05:07 +0100
+Subject: [PATCH] regulator: s2mps11: raise S2MPS16 BUCK6 (GPU) to 900 mV for
+ 650 MHz
+
+800 mV was enough for 240 MHz but is too low for 650 MHz on this
+hero2lte bin, causing GPU hangs. Raise BUCK6 to 900 mV (B6CTRL3=0x60).
+---
+ drivers/regulator/s2mps11.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/regulator/s2mps11.c b/drivers/regulator/s2mps11.c
+index f5ba26baa..29590bb32 100644
+--- a/drivers/regulator/s2mps11.c
++++ b/drivers/regulator/s2mps11.c
+@@ -2413,10 +2413,13 @@ static int s2mps11_pmic_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	if (s2mps11->dev_type == S2MPS16X) {
+-		/* The GPU (BUCK6) defaults to 650 mV (B6CTRL3 = 0x38).
+-		 * panfrost rendering shows artifacts at that voltage on the
+-		 * Galaxy S7 edge even at 240 MHz; raise it to 800 mV. */
+-		regmap_write(iodev->regmap_pmic, S2MPS16_REG_B6CTRL3, 0x50);
++		/*
++		 * The GPU (BUCK6) defaults to 650 mV (B6CTRL3 = 0x38). 800 mV
++		 * was enough for 240 MHz but too low for 650 MHz on this bin
++		 * (freeze/hang around the 30 s VCLK switch while GPU is loaded);
++		 * raise to 900 mV (0x60, min 300 mV + 96 * 6.25 mV).
++		 */
++		regmap_write(iodev->regmap_pmic, S2MPS16_REG_B6CTRL3, 0x60);
+ 	}
+ 
+ 	return 0;
+-- 
+2.98.0
+
