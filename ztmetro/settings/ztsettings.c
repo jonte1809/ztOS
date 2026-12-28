@@ -393,6 +393,75 @@ static void display_mode_str(char *out, size_t size)
 		snprintf(out, size, "Super AMOLED 1440x2960 @ 60.00 Hz");
 }
 
+static int soc_is_exynos8890(void)
+{
+	static int cached = -1;
+	char id[128];
+	const char *paths[] = { "/sys/devices/soc0/soc_id",
+				"/proc/device-tree/compatible",
+				"/proc/device-tree/model", NULL };
+	if (cached >= 0)
+		return cached;
+	cached = 0;
+	for (int i = 0; paths[i]; i++) {
+		read_sys_file(paths[i], id, sizeof(id));
+		if (strcasestr(id, "8890") || strcasestr(id, "hero2lte") ||
+		    strcasestr(id, "S7 edge")) {
+			cached = 1;
+			break;
+		}
+		if (strcasestr(id, "9810"))
+			break;
+	}
+	return cached;
+}
+
+static void gpu_display_name(char *out, size_t size)
+{
+	if (soc_is_exynos8890())
+		snprintf(out, size, "ARM Mali-T880 MP12 (Midgard)");
+	else
+		snprintf(out, size, "ARM Mali-G72 MP18 (Bifrost)");
+}
+
+static void gpu_short_name(char *out, size_t size)
+{
+	if (soc_is_exynos8890())
+		snprintf(out, size, "Mali-T880 MP12");
+	else
+		snprintf(out, size, "Mali-G72 MP18");
+}
+
+static void battery_info_str(char *out, size_t size)
+{
+	char design[32], health[32];
+	long uah;
+	read_sys_file(hw_file(hw_battery(), "charge_full_design"), design, sizeof(design));
+	read_sys_file(hw_file(hw_battery(), "health"), health, sizeof(health));
+	uah = design[0] ? atol(design) : 0;
+	snprintf(out, size, "%ld mAh Li-Ion, Health %s",
+		 uah ? uah / 1000 : (soc_is_exynos8890() ? 3600 : 3000),
+		 health[0] ? health : "Good");
+}
+
+/* "nnn MHz (min - max MHz)" from a cpufreq policy, SoC stock fallback */
+static void cluster_freq_str(const char *policy, double cur, int fb_min,
+			     int fb_max, char *out, size_t size)
+{
+	char mn[32] = "", mx[32] = "";
+	char path[128];
+	int lo = fb_min, hi = fb_max;
+	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpufreq/%s/scaling_min_freq", policy);
+	read_sys_file(path, mn, sizeof(mn));
+	snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpufreq/%s/scaling_max_freq", policy);
+	read_sys_file(path, mx, sizeof(mx));
+	if (mn[0])
+		lo = atoi(mn) / 1000;
+	if (mx[0])
+		hi = atoi(mx) / 1000;
+	snprintf(out, size, "%.0f MHz (%d - %d MHz)", cur, lo, hi);
+}
+
 /* The whole UI's animation speed, percent of what was measured on the Lumia */
 static const int menu_speeds[] = { 50, 75, 100, 125, 150, 200 };
 #define N_MENU_SPEEDS 6
@@ -1118,10 +1187,19 @@ static double draw_main(cairo_t *cr) {
 	}
 	y = zmc_entry(cr, y, "processor", detail, ACT_OPEN_PAGE, PAGE_CPU);
 
-	snprintf(detail, sizeof(detail), "3.5 GB RAM, swappiness %d", app.swappiness);
+	{
+		struct sysinfo si;
+		sysinfo(&si);
+		snprintf(detail, sizeof(detail), "%.1f GB RAM, swappiness %d",
+			 si.totalram * si.mem_unit / 1e9, app.swappiness);
+	}
 	y = zmc_entry(cr, y, "virtual memory", detail, ACT_OPEN_PAGE, PAGE_VM);
 
-	snprintf(detail, sizeof(detail), "Mali-G72 MP18 (%s), 60 FPS", app.gpu_gov);
+	{
+		char gpu[48];
+		gpu_short_name(gpu, sizeof(gpu));
+		snprintf(detail, sizeof(detail), "%s (%s), 60 FPS", gpu, app.gpu_gov);
+	}
 	y = zmc_entry(cr, y, "graphics", detail, ACT_OPEN_PAGE, PAGE_GPU);
 
 	y = zmc_entry(cr, y, "date + region", "date, time zone and regional formats", ACT_OPEN_PAGE, PAGE_DATE);
@@ -2858,7 +2936,8 @@ static double draw_battery(cairo_t *cr) {
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	char est[64];
-	snprintf(est, sizeof(est), "%s, %.2f V, Maxim MAX17055", stat[0] ? stat : "Discharging", v);
+	snprintf(est, sizeof(est), "%s, %.2f V, Maxim %s", stat[0] ? stat : "Discharging", v,
+		 soc_is_exynos8890() ? "MAX17050" : "MAX17055");
 	zmc_text(cr, est, FONT_REGULAR, 14, MARGIN, y, 0);
 	y += 36;
 
@@ -2873,7 +2952,11 @@ static double draw_battery(cairo_t *cr) {
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "Battery information", FONT_REGULAR, 13, MARGIN, y, 0);
 	zmc_fg(cr);
-	zmc_text(cr, "3000 mAh Li-Ion, Health Good", FONT_REGULAR, 15, MARGIN, y + 20, 0);
+	{
+		char batinfo[96];
+		battery_info_str(batinfo, sizeof(batinfo));
+		zmc_text(cr, batinfo, FONT_REGULAR, 15, MARGIN, y + 20, 0);
+	}
 
 	return y + 60;
 }
@@ -2885,8 +2968,8 @@ static double draw_cpu(cairo_t *cr) {
 	read_sys_file("/sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq", p0_f, sizeof(p0_f));
 	read_sys_file("/sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq", p4_f, sizeof(p4_f));
 	read_sys_file("/proc/loadavg", load, sizeof(load));
-	double f0 = p0_f[0] ? atoi(p0_f) / 1000.0 : 1794.0;
-	double f4 = p4_f[0] ? atoi(p4_f) / 1000.0 : 2704.0;
+	double f0 = p0_f[0] ? atoi(p0_f) / 1000.0 : (soc_is_exynos8890() ? 1690.0 : 1794.0);
+	double f4 = p4_f[0] ? atoi(p4_f) / 1000.0 : (soc_is_exynos8890() ? 2600.0 : 2704.0);
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "SoC Architecture", FONT_REGULAR, 13, MARGIN, y, 0);
@@ -2899,17 +2982,19 @@ static double draw_cpu(cairo_t *cr) {
 	y += 56;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-	zmc_text(cr, "LITTLE Cluster (Cores 0-3, Cortex-A55)", FONT_REGULAR, 13, MARGIN, y, 0);
+	zmc_text(cr, soc_is_exynos8890() ? "LITTLE Cluster (Cores 0-3, Cortex-A53)"
+					 : "LITTLE Cluster (Cores 0-3, Cortex-A55)", FONT_REGULAR, 13, MARGIN, y, 0);
 	char c0_str[64];
-	snprintf(c0_str, sizeof(c0_str), "%.0f MHz (350 - 1794 MHz)", f0);
+	cluster_freq_str("policy0", f0, 350, soc_is_exynos8890() ? 1690 : 1794, c0_str, sizeof(c0_str));
 	zmc_fg(cr);
 	zmc_text(cr, c0_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
 	y += 52;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-	zmc_text(cr, "BIG Cluster (Cores 4-7, M3 Cheetah)", FONT_REGULAR, 13, MARGIN, y, 0);
+	zmc_text(cr, soc_is_exynos8890() ? "BIG Cluster (Cores 4-7, M1 Mongoose)"
+					 : "BIG Cluster (Cores 4-7, M3 Cheetah)", FONT_REGULAR, 13, MARGIN, y, 0);
 	char c4_str[64];
-	snprintf(c4_str, sizeof(c4_str), "%.0f MHz (400 - 2704 MHz)", f4);
+	cluster_freq_str("policy4", f4, 400, soc_is_exynos8890() ? 2600 : 2704, c4_str, sizeof(c4_str));
 	zmc_fg(cr);
 	zmc_text(cr, c4_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
 	y += 52;
@@ -2939,7 +3024,7 @@ static double draw_vm(cairo_t *cr) {
 	double used_ram = total_ram - free_ram;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-	zmc_text(cr, "Physical Memory (LPDDR4X)", FONT_REGULAR, 13, MARGIN, y, 0);
+	zmc_text(cr, soc_is_exynos8890() ? "Physical Memory (LPDDR4)" : "Physical Memory (LPDDR4X)", FONT_REGULAR, 13, MARGIN, y, 0);
 	char ram_str[64];
 	snprintf(ram_str, sizeof(ram_str), "%.2f GB used of %.2f GB", used_ram, total_ram);
 	zmc_fg(cr);
@@ -2957,7 +3042,7 @@ static double draw_vm(cairo_t *cr) {
 		double total_disk = (double)fs.f_blocks * fs.f_frsize / 1e9;
 		double free_disk = (double)fs.f_bavail * fs.f_frsize / 1e9;
 		cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
-		zmc_text(cr, "UFS 2.1 Storage", FONT_REGULAR, 13, MARGIN, y, 0);
+		zmc_text(cr, soc_is_exynos8890() ? "UFS 2.0 Storage" : "UFS 2.1 Storage", FONT_REGULAR, 13, MARGIN, y, 0);
 		char disk_str[64];
 		snprintf(disk_str, sizeof(disk_str), "%.1f GB free of %.1f GB", free_disk, total_disk);
 		zmc_fg(cr);
@@ -2978,13 +3063,18 @@ static double draw_gpu(cairo_t *cr) {
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "GPU Engine", FONT_REGULAR, 13, MARGIN, y, 0);
 	zmc_fg(cr);
-	zmc_text(cr, "ARM Mali-G72 MP18 (Bifrost)", FONT_SEMILIGHT, 21, MARGIN, y + 18, 0);
+	{
+		char gpu[96];
+		gpu_display_name(gpu, sizeof(gpu));
+		zmc_text(cr, gpu, FONT_SEMILIGHT, 21, MARGIN, y + 18, 0);
+	}
 	y += 56;
 
 	cairo_set_source_rgb(cr, 0.6, 0.6, 0.6);
 	zmc_text(cr, "Clock frequency", FONT_REGULAR, 13, MARGIN, y, 0);
 	char f_str[64];
-	snprintf(f_str, sizeof(f_str), "%.0f MHz (260, 455, 572 MHz)", mhz);
+	snprintf(f_str, sizeof(f_str), "%.0f MHz (%s)", mhz,
+		 soc_is_exynos8890() ? "260, 338, 419, 546, 650 MHz" : "260, 455, 572 MHz");
 	zmc_fg(cr);
 	zmc_text(cr, f_str, FONT_REGULAR, 16, MARGIN, y + 20, 0);
 	y += 52;
