@@ -185,12 +185,13 @@ ztOS adds twenty-three:
   a black screen after an off/on cycle, DECON halted waiting for TE).
 
 - `0048` (test L): flip only at transfer end again (tests I-K flipped without
-  waiting; top artifacts persisted on K at ~50 Hz with on/off fixed).
-  (`simpledrm` still claimed to enable it, the driver still mapped the `vpp`
-  resource and allocated a 16 MB back buffer that nothing used), keeps the
-  transfer-end wait on the mapping the driver already holds instead of
-  `ioremap`ping DECON on every frame, and restores the `0031` comment. Fixes
-  the missing-prototype warnings.
+  waiting; top artifacts persisted on K at ~50 Hz with on/off fixed). After
+  flashing L: feels like 50-60 Hz, artifacts are a bit less and more transparent
+  on motion (flip timing helped); on/off cycle works. (`simpledrm` still claimed
+  to enable it, the driver still mapped the `vpp` resource and allocated a 16 MB
+  back buffer that nothing used), keeps the transfer-end wait on the mapping the
+  driver already holds instead of `ioremap`ping DECON on every frame, and
+  restores the `0031` comment. Fixes the missing-prototype warnings.
 
 What that gives, on paper: the 4 Cortex-A53 cores (the Mongoose cores are left
 off upstream: their TLB erratum), S-Boot's framebuffer through simpledrm at a
