@@ -9,7 +9,7 @@ start from scratch, so this file must stay **self-contained and tool-agnostic**:
 record state, verified facts, exact commands, environment paths and next steps
 here rather than relying on one agent's chat memory.
 
-## Handoff — resume here (last updated 2026-12-27)
+## Handoff — resume here (last updated 2026-12-28)
 
 - **Goal:** verified ztOS port for Galaxy S7 edge (SM-G935F, Exynos `hero2lte`)
   in this repo, based on `jonte1809/ztOS` branch `samsung-hero2lte`, plus
@@ -89,9 +89,15 @@ here rather than relying on one agent's chat memory.
     profile once: `nmcli con add type ethernet ifname enp42s0f3u3 con-name
     ztos-usb ipv4.method manual ipv4.addresses 172.16.42.2/24` then `nmcli con up
     ztos-usb` (interface name may change; host gets 172.16.42.2). SSH:
-    `ssh -i /mnt/hdd/tmp/opencode/ztos-test-key -o StrictHostKeyChecking=no
+    `ssh -i /mnt/hdd/tmp/opencode/ztos-test-key -o BatchMode=yes -o StrictHostKeyChecking=no
     -o UserKnownHostsFile=/dev/null ztos@172.16.42.1`. The profile `ztos-usb`
-    now exists in NetworkManager.
+    (bound to `enp42s0f3u3`, the phone gadget) exists in NetworkManager.
+    **Never guess the ifname:** on 2026-12-28 a `ztos-usb2` profile was
+    created for `enp39s0` assuming it was the phone — it is the user's real
+    LAN ethernet (DHCP 192.168.5.108/23 via "Kabelgebundene Verbindung 1").
+    It was deleted and the original profile re-activated same day; phone
+    reachability + LAN gateway verified. Identify the phone iface by USB
+    VID/PID or MAC (enp42s0f3u3*) before binding any profile.
   - **Hardware issue (2026-12-28, physical SM-G935F):** boots but shows white
     horizontal artifacts at top of screen, then ~30 s after boot artifacts worsen
     and panel freezes (SSH stays alive; ztmetro/greetd still running). User
@@ -210,7 +216,7 @@ here rather than relying on one agent's chat memory.
 - **Known-good fallback:** test A image (`out/ztos-hero2lte-boot-testA-noswitch-delay.img`, sha256 `864e5c406d5af3580f9d5b7c2b625ae771fb80347381e9e1e6f98eca8e9c1a66`) — 26 MHz VCLK, no switch, no freeze, only top-bar artifacts. Re-flash this if screen is black.
 - **Test boot E (built 2026-12-28, patch 0041):** double buffering via VPP base-address flip (live-verified mechanism: writing VPP plane0 base 0x13952074 to fb+15MB made panel go black, restoring brought image back). simpledrm syncs front→back, blits damage into back, flips at transfer end. Artifact: `out/ztos-hero2lte-boot-testE-doublebuffer-gpu650.img` (sha256 `2881f356428f7d128d90fbead434e110f29c0647791a48a22e44e4d0f2fd87a9`). Built only; superseded by F before flashing.
 - **Test D panic (2026-12-28, pstore-verified):** at 399 s uptime, while user was interacting ("screen doing weird shit", then reboot to TWRP): `Kernel panic - not syncing: Asynchronous SError Interrupt`, pc=`dsim_dcs` ← `decon_vclk_watch` (kworker). The pre-existing panel watchdog sleep-cycled the panel when the DECON frame counter stalled — including when DECON was off — and DCS writes to the powered-down DSIM raised SError. BOOT still test D after incident (sha verified). Log saved: `/mnt/hdd/tmp/opencode/pstore-dmesg.txt`.
-- **Test boot F (built 2026-12-28, patch 0042 = E + watchdog fix):** watchdog only sleep-cycles when DECON line counter shows it is scanning. Artifact: `out/ztos-hero2lte-boot-testF-doublebuffer-watchdogfix-gpu650.img` (sha256 `a096bd6cf2dbb9b7f67ab84ec6a3ae0cc8836992c71bb20ed97e0adfe4070bac`). **Built only, NOT flashed; phone currently in TWRP after D panic. Flash F next.**
+- **Test boot F (built 2026-12-28, patch 0042 = E + watchdog fix):** watchdog only sleep-cycles when DECON line counter shows it is scanning. Artifact: `out/ztos-hero2lte-boot-testF-doublebuffer-watchdogfix-gpu650.img` (sha256 `a096bd6cf2dbb9b7f67ab84ec6a3ae0cc8836992c71bb20ed97e0adfe4070bac`). **Flashed/tested 2026-12-28 from TWRP: booted OK, dmesg `double buffer 14745600 bytes at 0xee500000 (front 0xe2a00000)`, 42 MHz switch clean at 31.7 s, no panic/watchdog spam in first minute. VPP base still read front (0xe2a00000) at idle check (no commits/flips yet?). Artifact verdict pending: user to animate something at top of screen.**
 - **Live-switch conclusion so far:** three attempts at the 42 MHz switch all break the panel (plain switch = freeze, HW-trigger-gated = freeze/black, sleep-cycle = black). Next attempt must NOT switch blindly again: program DECON/DSIM registers like downstream `decon_reg_init_probe` (internal VCLK/ECLK dividers, underrun scheme, DISPIF porch, `update_req_global`, DSIM HSYNC timeout) and/or verify the correct mux node (`_VCLK0_USER` vs leaf `VCLK0`) before flashing.
   - Live-reg check (test C phone): porch/underrun/freerun/SRAM-share/DSIM-timeout already match downstream (timing0=0x000f0003, ctrl 0x80=0x01000017, DSIM timeout1=0x3f). **Differences:** internal divider regs 0xf4/0xf8 = 0 (downstream writes 0x00030001/0x00010001), trigger 0x70=0x1010, PCLK 133 MHz (downstream table 66 MHz, but downstream `decon_f_set_clocks` has PCLK/ACLK as TODO, so not touched in D). Mux node verified: leaf `CLK_MOUT_DISP0_SCLK_DISP0_DECON0_VCLK0` rate goes 26->42 MHz on switch, correct node.
 - **Test boot D (built 2026-12-28, patch 0040):** gated switch + downstream register programming (internal dividers, HOLD_ONLY, freerun, SRAM off, DSIM HSYNC timeout/clear, global shadow updates around mux). Artifact: `out/ztos-hero2lte-boot-testD-regs-gpu650.img` (sha256 `8c84592f57f5d7a22d889948539e3c27499903a9221e0f23afea5b90f7500613`). **Flashed/tested 2026-12-28: switch logged clean (`vclk=00030001 eclk=00010001`), DECON runs 60 fps after switch. Later: user photo showed top-line artifacts on motion (above), and the kernel panicked at 399 s in the watchdog (see F entry).**
