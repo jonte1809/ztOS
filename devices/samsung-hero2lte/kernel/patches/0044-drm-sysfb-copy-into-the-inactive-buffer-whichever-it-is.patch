@@ -1,0 +1,117 @@
+From 789c94140486e115cf1db6b7f6b1ef0833275bb8 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:24:56 +0100
+Subject: [PATCH] drm: sysfb: copy into the inactive buffer, whichever it is
+ (test H)
+
+Test G always returned the coherent buffer as the copy target, so on
+alternate commits the new frame overwrote the displayed buffer and
+the stale scanout (S-Boot logo) was flipped to - screen flickered
+logo/ztOS. Return the truly inactive buffer (scanout WC-remapped in
+the DECON driver, or the coherent buffer) and pre-copy from the
+active one.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c   | 13 +++-----
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 35 +++++++++++++++------
+ 2 files changed, 30 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 17c71e4e6..114b0540c 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -460,16 +460,11 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 			const void *srcfront;
+ 
+ 			exynos8890_decon_front_buffer(&front, &bufsize);
+-			srcfront = front ? front :
+-				(sysfb->fb_addr.is_iomem ? NULL : sysfb->fb_addr.vaddr);
+-			if (srcfront) {
+-				memcpy(back, srcfront, bufsize);
+-			} else if (sysfb->fb_addr.is_iomem) {
+-				/* hero2lte scanout is an I/O-memory mapping */
+-				memcpy_fromio(back, sysfb->fb_addr.vaddr_iomem, bufsize);
+-			} else {
++			srcfront = front;
++			if (!srcfront)
+ 				goto fallback_single;
+-			}
++			/* both buffers are plain vaddrs (scanout WC-remapped by the DECON driver) */
++			memcpy(back, srcfront, bufsize);
+ 			iosys_map_set_vaddr(&dst_map, back);
+ 			drm_atomic_for_each_plane_damage(&iter, &damage) {
+ 				struct iosys_map dst = dst_map;
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 76e803442..6bf0975c5 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -106,6 +106,7 @@ struct decon_vclk {
+ 	void __iomem *dsim;
+ 	void __iomem *vpp;
+ 	void *back_buf;
++	void *front_buf;	/* WC mapping of the S-Boot scanout buffer */
+ 	dma_addr_t back_dma;
+ 	dma_addr_t front_dma;
+ 	size_t fb_size;
+@@ -349,24 +350,30 @@ static struct decon_vclk *decon_dv;
+ 
+ int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
+ int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
+-int exynos8890_decon_flip(void);
+ 
++/*
++ * The buffer to copy the next frame into: whichever of the scanout
++ * and the coherent buffer is NOT currently displayed. (Test G bug:
++ * this always returned the coherent buffer, so on alternate commits
++ * the new frame was written over the displayed buffer and the stale
++ * scanout - still holding the S-Boot logo - was flipped to.)
++ */
+ int exynos8890_decon_back_buffer(void **vaddr, size_t *size)
+ {
+-	if (!decon_dv || !decon_dv->back_buf)
++	if (!decon_dv || !decon_dv->back_buf || !decon_dv->front_buf)
+ 		return -ENODEV;
+-	*vaddr = decon_dv->back_buf;
++	*vaddr = decon_dv->front_is_back ? decon_dv->front_buf : decon_dv->back_buf;
+ 	*size = decon_dv->fb_size;
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(exynos8890_decon_back_buffer);
+ 
+-/* NULL vaddr when the front buffer is the S-Boot scanout (sysfb owns it) */
++/* Currently displayed buffer (plain vaddr, either mapping). */
+ int exynos8890_decon_front_buffer(void **vaddr, size_t *size)
+ {
+-	if (!decon_dv || !decon_dv->back_buf)
++	if (!decon_dv || !decon_dv->back_buf || !decon_dv->front_buf)
+ 		return -ENODEV;
+-	*vaddr = decon_dv->front_is_back ? decon_dv->back_buf : NULL;
++	*vaddr = decon_dv->front_is_back ? decon_dv->back_buf : decon_dv->front_buf;
+ 	*size = decon_dv->fb_size;
+ 	return 0;
+ }
+@@ -424,9 +431,19 @@ static int decon_vclk_probe(struct platform_device *pdev)
+ 			dv->fb_size = (size_t)w * h * 4;
+ 			dv->back_buf = dma_alloc_coherent(dev, dv->fb_size,
+ 							  &dv->back_dma, GFP_KERNEL);
+-			if (dv->back_buf)
+-				dev_info(dev, "double buffer %zu bytes at %pad (front %pad)\n",
+-					 dv->fb_size, &dv->back_dma, &dv->front_dma);
++			if (dv->back_buf) {
++				dv->front_buf = memremap(dv->front_dma, dv->fb_size,
++							 MEMREMAP_WC);
++				if (!dv->front_buf) {
++					dev_warn(dev, "cannot map scanout, single-buffered\n");
++					dma_free_coherent(dev, dv->fb_size, dv->back_buf,
++							  dv->back_dma);
++					dv->back_buf = NULL;
++				} else {
++					dev_info(dev, "double buffer %zu bytes at %pad (front %pad)\n",
++						 dv->fb_size, &dv->back_dma, &dv->front_dma);
++				}
++			}
+ 			else
+ 				dev_warn(dev, "no coherent double buffer, single-buffered\n");
+ 		}
+-- 
+2.98.0
+
