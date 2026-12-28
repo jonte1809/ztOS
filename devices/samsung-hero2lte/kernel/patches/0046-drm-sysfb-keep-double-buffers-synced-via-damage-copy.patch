@@ -1,0 +1,107 @@
+From 92e22e5f93cb7e9c4d4d5b26866f35beb012d1d1 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:36:17 +0100
+Subject: [PATCH] drm: sysfb: keep double buffers synced via damage copy (test
+ J)
+
+The pre-copy sync burst (15 MB through the WC scanout) starved
+DECON's FIFO at frame start under motion - top-line artifacts even
+with correct double buffering, and RAM dumps are clean. After each
+flip, copy only the damage rects to the other buffer so both stay
+in sync and the next commit needs no pre-copy. Large damage falls
+back to the covered-rows pre-copy path.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c | 55 +++++++++++++++++++++--
+ 1 file changed, 52 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 52baa785d..a78b643ec 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -25,6 +25,7 @@ extern int exynos8890_decon_wait_transfer_end(void);
+ extern int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
+ extern int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
+ extern int exynos8890_decon_flip(void);
++static bool sysfb_buffers_synced;
+ #endif
+ 
+ struct drm_display_mode drm_sysfb_mode(unsigned int width,
+@@ -484,10 +485,15 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 
+ 			/*
+ 			 * Sync inactive <- active for rows the damage blit will
+-			 * not overwrite. Full-frame damage (animations) skips
+-			 * the sync entirely; the full 15 MB memcpy through the
+-			 * WC scanout mapping otherwise cost tens of ms/frame.
++			 * not overwrite - unless the two buffers were kept in
++			 * sync by the post-flip damage copy below, in which
++			 * case there is nothing to sync. Full-frame damage
++			 * (animations) also skips the sync entirely; copying
++			 * 15 MB through the WC scanout mapping every commit
++			 * starved DECON's FIFO at frame start (top-line
++			 * artifacts on motion) and cost tens of ms/frame.
+ 			 */
++			if (!sysfb_buffers_synced)
+ 			for (y = 0; y < height; y++) {
+ 				int i;
+ 				bool covered = false;
+@@ -522,6 +528,46 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 			wmb();
+ 			/* no transfer-end wait: the VPP pingpong/shadow update latches at the frame boundary */
+ 			exynos8890_decon_flip();
++			/*
++			 * Keep both buffers in sync cheaply: copy just the
++			 * damage rects from the new front to the new inactive,
++			 * so the next commit needs no pre-copy at all. For
++			 * large damage that doubles the copy cost, so skip it
++			 * and let the next commit take the pre-copy path.
++			 */
++			{
++				size_t area = 0;
++				int i;
++
++				for (i = 0; i < nrects; i++)
++					area += (size_t)drm_rect_width(&rects[i]) *
++						drm_rect_height(&rects[i]) * 4;
++
++				if (!overflow && area * 2 < bufsize) {
++					void *nfront = NULL, *nback = NULL;
++					size_t nsize = 0;
++
++					if (!exynos8890_decon_front_buffer(&nfront, &nsize) &&
++					    !exynos8890_decon_back_buffer(&nback, &nsize)) {
++						for (i = 0; i < nrects; i++) {
++							unsigned int yy;
++							size_t rowbytes = (size_t)drm_rect_width(&rects[i]) * 4;
++
++							for (yy = rects[i].y1; yy < rects[i].y2; yy++) {
++								char *drow = (char *)nback + (size_t)yy * dst_pitch + rects[i].x1 * 4;
++								const char *srow = (const char *)nfront + (size_t)yy * dst_pitch + rects[i].x1 * 4;
++
++								memcpy(drow, srow, rowbytes);
++							}
++						}
++						sysfb_buffers_synced = true;
++					} else {
++						sysfb_buffers_synced = false;
++					}
++				} else {
++					sysfb_buffers_synced = false;
++				}
++			}
+ 			drm_dev_exit(idx);
+ 			goto out_drm_gem_fb_end_cpu_access;
+ 		}
+@@ -578,6 +624,9 @@ void drm_sysfb_plane_helper_atomic_disable(struct drm_plane *plane,
+ 	if (!drm_dev_enter(dev, &idx))
+ 		return;
+ 
++#ifdef CONFIG_EXYNOS8890_DECON_VCLK
++	sysfb_buffers_synced = false;
++#endif
+ 	/* Clear buffer to black if disabled */
+ 	dst_vmap += drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip);
+ 	for (i = 0; i < lines; ++i) {
+-- 
+2.98.0
+
