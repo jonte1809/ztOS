@@ -1,0 +1,39 @@
+From 154aff7c0d9685302ed5297b1b17aac6503ffb87 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:21:17 +0100
+Subject: [PATCH] drm: sysfb: pre-copy from I/O-memory scanout for double
+ buffering
+
+The stock DTB simple-framebuffer is an I/O-memory resource, so the
+front buffer is iomem-mapped and the plain-memcpy guard always fell
+back to single buffering (VPP base never flipped on test F). Use
+memcpy_fromio for the front-to-back sync in that case.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 6e1815788..17c71e4e6 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -462,10 +462,14 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 			exynos8890_decon_front_buffer(&front, &bufsize);
+ 			srcfront = front ? front :
+ 				(sysfb->fb_addr.is_iomem ? NULL : sysfb->fb_addr.vaddr);
+-			if (!srcfront)
+-				goto fallback_single;
+-			if (srcfront)
++			if (srcfront) {
+ 				memcpy(back, srcfront, bufsize);
++			} else if (sysfb->fb_addr.is_iomem) {
++				/* hero2lte scanout is an I/O-memory mapping */
++				memcpy_fromio(back, sysfb->fb_addr.vaddr_iomem, bufsize);
++			} else {
++				goto fallback_single;
++			}
+ 			iosys_map_set_vaddr(&dst_map, back);
+ 			drm_atomic_for_each_plane_damage(&iter, &damage) {
+ 				struct iosys_map dst = dst_map;
+-- 
+2.98.0
+
