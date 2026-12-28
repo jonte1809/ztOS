@@ -1,0 +1,70 @@
+From 591e369a03fa3df698823600afcc5b0e98ff1edb Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:10:06 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: don't sleep-cycle a
+ stopped DECON
+
+The panel watchdog sleep-cycled the panel whenever the DECON frame
+counter stalled, including when DECON was simply off (screen off):
+DCS writes to the powered-down DSIM raised an asynchronous SError
+and panicked the kernel. Only recover when the line counter shows
+DECON is actually scanning.
+---
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 34 ++++++++++++++++++---
+ 1 file changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 5b2e3041e..76e803442 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -163,6 +163,17 @@ static void panel_sleep_cycle(struct decon_vclk *dv)
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
+ }
+ 
++/* true when DECON is actively scanning (line counter moved) */
++static bool decon_scanning(void __iomem *regs)
++{
++	u32 a = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
++	u32 b;
++
++	msleep(20);
++	b = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
++	return a != b;
++}
++
+ static void decon_vclk_watch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, watch.work);
+@@ -172,11 +183,24 @@ static void decon_vclk_watch(struct work_struct *work)
+ 	if (frames >= WATCH_MIN_FRAMES) {
+ 		dv->failed = 0;
+ 	} else if (dv->failed < WATCH_MAX_TRIES) {
+-		dv->failed++;
+-		dv->recoveries++;
+-		dev_warn(dv->dev, "panel at %u frames/s: sleep in and out (%u)\n",
+-			 frames * 1000 / WATCH_PERIOD_MS, dv->recoveries);
+-		panel_sleep_cycle(dv);
++		/*
++		 * Only sleep-cycle a panel whose DECON is still scanning.
++		 * When the display is off DECON stops, the frame counter
++		 * stands still, and poking the (powered-down) DSIM with
++		 * DCS writes raises an asynchronous SError that panics
++		 * the kernel (seen on test D at 399 s uptime). A stopped
++		 * DECON is not a stuck panel: just re-baseline.
++		 */
++		if (!decon_scanning(dv->regs)) {
++			dv->failed = 0;
++			dev_info(dv->dev, "DECON not scanning, watchdog idle\n");
++		} else {
++			dv->failed++;
++			dv->recoveries++;
++			dev_warn(dv->dev, "panel at %u frames/s: sleep in and out (%u)\n",
++				 frames * 1000 / WATCH_PERIOD_MS, dv->recoveries);
++			panel_sleep_cycle(dv);
++		}
+ 	} else {
+ 		next = 10 * HZ;		/* it doesn't help: stop hammering */
+ 	}
+-- 
+2.98.0
+
