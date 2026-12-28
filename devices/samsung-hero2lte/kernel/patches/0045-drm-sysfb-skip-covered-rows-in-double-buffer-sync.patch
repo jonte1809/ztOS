@@ -1,0 +1,90 @@
+From 93f06694dac935b847304dee642490d09f512722 Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 14:29:48 +0100
+Subject: [PATCH] drm: sysfb: skip covered rows in double-buffer sync, drop
+ flip wait
+
+Test H was super laggy: a full 15 MB front-to-back memcpy through
+the WC scanout mapping plus a serialized transfer-end wait on every
+commit. Collect damage first and skip rows a full-width damage rect
+will overwrite; flip without waiting, relying on the VPP
+pingpong/shadow latch at the frame boundary.
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c | 49 +++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index 114b0540c..52baa785d 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -458,13 +458,56 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 		if (!exynos8890_decon_back_buffer(&back, &bufsize)) {
+ 			struct iosys_map dst_map;
+ 			const void *srcfront;
++			struct drm_rect rects[32];
++			int nrects = 0;
++			bool overflow = false;
++			unsigned int height = sysfb->fb_mode.vdisplay;
++			unsigned int y;
+ 
+ 			exynos8890_decon_front_buffer(&front, &bufsize);
+ 			srcfront = front;
+ 			if (!srcfront)
+ 				goto fallback_single;
+-			/* both buffers are plain vaddrs (scanout WC-remapped by the DECON driver) */
+-			memcpy(back, srcfront, bufsize);
++
++			/* collect damage first so the sync can skip covered rows */
++			drm_atomic_for_each_plane_damage(&iter, &damage) {
++				struct drm_rect clip = plane_state->dst;
++
++				if (!drm_rect_intersect(&clip, &damage))
++					continue;
++				if (nrects < ARRAY_SIZE(rects))
++					rects[nrects++] = clip;
++				else
++					overflow = true;
++			}
++			drm_atomic_helper_damage_iter_init(&iter, old_plane_state, plane_state);
++
++			/*
++			 * Sync inactive <- active for rows the damage blit will
++			 * not overwrite. Full-frame damage (animations) skips
++			 * the sync entirely; the full 15 MB memcpy through the
++			 * WC scanout mapping otherwise cost tens of ms/frame.
++			 */
++			for (y = 0; y < height; y++) {
++				int i;
++				bool covered = false;
++				char *drow = (char *)back + (size_t)y * dst_pitch;
++				const char *srow = (const char *)srcfront + (size_t)y * dst_pitch;
++
++				if (!overflow) {
++					for (i = 0; i < nrects; i++) {
++						/* only a full-width rect makes the whole row skippable */
++						if (y >= rects[i].y1 && y < rects[i].y2 &&
++						    rects[i].x1 <= plane_state->dst.x1 &&
++						    rects[i].x2 >= plane_state->dst.x2) {
++							covered = true;
++							break;
++						}
++					}
++				}
++				if (!covered)
++					memcpy(drow, srow, dst_pitch);
++			}
+ 			iosys_map_set_vaddr(&dst_map, back);
+ 			drm_atomic_for_each_plane_damage(&iter, &damage) {
+ 				struct iosys_map dst = dst_map;
+@@ -477,7 +520,7 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 					     &shadow_plane_state->fmtcnv_state);
+ 			}
+ 			wmb();
+-			exynos8890_decon_wait_transfer_end();
++			/* no transfer-end wait: the VPP pingpong/shadow update latches at the frame boundary */
+ 			exynos8890_decon_flip();
+ 			drm_dev_exit(idx);
+ 			goto out_drm_gem_fb_end_cpu_access;
+-- 
+2.98.0
+
