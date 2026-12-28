@@ -1,0 +1,123 @@
+From 659262a91411bc9555284a5113f4ab8e5c2d631f Mon Sep 17 00:00:00 2001
+From: ztos-build <ztos-build@localhost>
+Date: Mon, 28 Dec 2026 15:03:20 +0100
+Subject: [PATCH] soc: samsung: exynos8890-decon-vclk: track screen on/off in
+ watchdog
+
+After a screen off/on cycle DECON can halt waiting for panel TE
+while the connector is back on; the scanning-based guard refused
+the sleep-cycle recovery, leaving a black screen. simpledrm now
+reports connector state: sleep-cycle only while on (where a stuck
+TE needs it), idle while off (where DSIM pokes SError-panic).
+---
+ drivers/gpu/drm/sysfb/drm_sysfb_modeset.c   |  5 +++
+ drivers/soc/samsung/exynos8890-decon-vclk.c | 40 +++++++++++----------
+ 2 files changed, 26 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+index a78b643ec..2f3fadee5 100644
+--- a/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
++++ b/drivers/gpu/drm/sysfb/drm_sysfb_modeset.c
+@@ -25,6 +25,7 @@ extern int exynos8890_decon_wait_transfer_end(void);
+ extern int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
+ extern int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
+ extern int exynos8890_decon_flip(void);
++extern void exynos8890_decon_set_screen_on(bool on);
+ static bool sysfb_buffers_synced;
+ #endif
+ 
+@@ -412,6 +413,9 @@ void drm_sysfb_plane_helper_atomic_update(struct drm_plane *plane, struct drm_at
+ 	struct drm_rect damage;
+ 	int ret, idx;
+ 
++#ifdef CONFIG_EXYNOS8890_DECON_VCLK
++	exynos8890_decon_set_screen_on(true);
++#endif
+ 	ret = drm_gem_fb_begin_cpu_access(fb, DMA_FROM_DEVICE);
+ 	if (ret)
+ 		return;
+@@ -626,6 +630,7 @@ void drm_sysfb_plane_helper_atomic_disable(struct drm_plane *plane,
+ 
+ #ifdef CONFIG_EXYNOS8890_DECON_VCLK
+ 	sysfb_buffers_synced = false;
++	exynos8890_decon_set_screen_on(false);
+ #endif
+ 	/* Clear buffer to black if disabled */
+ 	dst_vmap += drm_fb_clip_offset(dst_pitch, dst_format, &dst_clip);
+diff --git a/drivers/soc/samsung/exynos8890-decon-vclk.c b/drivers/soc/samsung/exynos8890-decon-vclk.c
+index 6bf0975c5..61674c738 100644
+--- a/drivers/soc/samsung/exynos8890-decon-vclk.c
++++ b/drivers/soc/samsung/exynos8890-decon-vclk.c
+@@ -152,6 +152,9 @@ static int dsim_dcs(struct decon_vclk *dv, u8 di, u8 cmd, u8 param)
+ 				  val & DSIM_INTSRC_SFR_PH_FIFO_EMPTY, 100, 20000);
+ }
+ 
++/* simpledrm reports connector on/off; see exynos8890_decon_set_screen_on */
++static bool decon_screen_on = true;
++
+ static void panel_sleep_cycle(struct decon_vclk *dv)
+ {
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x28, 0);	/* display off */
+@@ -164,17 +167,6 @@ static void panel_sleep_cycle(struct decon_vclk *dv)
+ 	dsim_dcs(dv, MIPI_DSI_DCS_SHORT_WRITE, 0x29, 0);	/* display on */
+ }
+ 
+-/* true when DECON is actively scanning (line counter moved) */
+-static bool decon_scanning(void __iomem *regs)
+-{
+-	u32 a = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+-	u32 b;
+-
+-	msleep(20);
+-	b = readl(regs + DECON_DISPIF_LINE_COUNT) & DECON_LINE_COUNT_MASK;
+-	return a != b;
+-}
+-
+ static void decon_vclk_watch(struct work_struct *work)
+ {
+ 	struct decon_vclk *dv = container_of(work, struct decon_vclk, watch.work);
+@@ -185,16 +177,15 @@ static void decon_vclk_watch(struct work_struct *work)
+ 		dv->failed = 0;
+ 	} else if (dv->failed < WATCH_MAX_TRIES) {
+ 		/*
+-		 * Only sleep-cycle a panel whose DECON is still scanning.
+-		 * When the display is off DECON stops, the frame counter
+-		 * stands still, and poking the (powered-down) DSIM with
+-		 * DCS writes raises an asynchronous SError that panics
+-		 * the kernel (seen on test D at 399 s uptime). A stopped
+-		 * DECON is not a stuck panel: just re-baseline.
++		 * Sleep-cycle only while the screen is on. When the display
++		 * is off DECON stops and poking the (powered-down) DSIM with
++		 * DCS writes raises an asynchronous SError that panics the
++		 * kernel (seen on test D at 399 s uptime). When the screen
++		 * is on but DECON has halted waiting for a stuck panel TE,
++		 * the sleep cycle is exactly the recovery needed.
+ 		 */
+-		if (!decon_scanning(dv->regs)) {
++		if (!decon_screen_on) {
+ 			dv->failed = 0;
+-			dev_info(dv->dev, "DECON not scanning, watchdog idle\n");
+ 		} else {
+ 			dv->failed++;
+ 			dv->recoveries++;
+@@ -348,6 +339,17 @@ EXPORT_SYMBOL_GPL(exynos8890_decon_wait_transfer_end);
+ 
+ static struct decon_vclk *decon_dv;
+ 
++/* simpledrm reports connector on/off here; the watchdog must not poke
++ * a powered-down DSIM while off (SError panic on test D), and must
++ * recover a TE-stuck panel while on even if DECON has halted. */
++
++void exynos8890_decon_set_screen_on(bool on);
++void exynos8890_decon_set_screen_on(bool on)
++{
++	decon_screen_on = on;
++}
++EXPORT_SYMBOL_GPL(exynos8890_decon_set_screen_on);
++
+ int exynos8890_decon_back_buffer(void **vaddr, size_t *size);
+ int exynos8890_decon_front_buffer(void **vaddr, size_t *size);
+ 
+-- 
+2.98.0
+
